@@ -82,6 +82,51 @@ struct GitBoardApp: App {
 
                 Divider()
 
+                Menu("默认终端") {
+                    Button {
+                        store.setPreferredTerminal(.auto)
+                    } label: {
+                        if store.config.preferredTerminal == .auto {
+                            Label("自动检测", systemImage: "checkmark")
+                        } else {
+                            Text("自动检测")
+                        }
+                    }
+
+                    Divider()
+
+                    ForEach(store.installedTerminalOptions) { opt in
+                        Button {
+                            store.setPreferredTerminal(opt)
+                        } label: {
+                            if store.config.preferredTerminal == opt {
+                                Label(opt.displayName, systemImage: "checkmark")
+                            } else {
+                                Text(opt.displayName)
+                            }
+                        }
+                    }
+
+                    if let customName = store.customTerminalDisplayName {
+                        Divider()
+                        Button {
+                            store.setPreferredTerminal(.custom)
+                        } label: {
+                            if store.config.preferredTerminal == .custom {
+                                Label(customName, systemImage: "checkmark")
+                            } else {
+                                Text(customName)
+                            }
+                        }
+                    }
+
+                    Divider()
+
+                    Button("选择其他终端应用…") {
+                        store.pickCustomTerminalApp()
+                    }
+                }
+
                 Menu("外观") {
                     ForEach(AppAppearance.allCases) { item in
                         Button {

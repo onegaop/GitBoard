@@ -3,7 +3,8 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="GitBoard"
-APP_BUNDLE="/Applications/${APP_NAME}.app"
+BUNDLE_DIR="${GITBOARD_BUNDLE_DIR:-/Applications}"
+APP_BUNDLE="${BUNDLE_DIR%/}/${APP_NAME}.app"
 BUILD_BIN="${ROOT_DIR}/.build/release/${APP_NAME}"
 ICON_SOURCE="${ROOT_DIR}/Resources/AppIconSource.jpg"
 PREVIEW_OUT="${1:-}"
@@ -138,9 +139,11 @@ SWIFT
 iconutil -c icns "$ICONSET" -o "${TMP_ICON_DIR}/AppIcon.icns"
 
 echo "=== 3. Assembling ${APP_BUNDLE} ==="
-osascript -e "quit app \"${APP_NAME}\"" 2>/dev/null || true
-pkill -x "${APP_NAME}" 2>/dev/null || true
-sleep 0.5
+if [[ "$APP_BUNDLE" == "/Applications/${APP_NAME}.app" ]]; then
+    osascript -e "quit app \"${APP_NAME}\"" 2>/dev/null || true
+    pkill -x "${APP_NAME}" 2>/dev/null || true
+    sleep 0.5
+fi
 rm -rf "$APP_BUNDLE"
 mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources"
 cp "$BUILD_BIN" "${APP_BUNDLE}/Contents/MacOS/${APP_NAME}"
@@ -159,15 +162,24 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<'PLIST'
     <key>CFBundleIdentifier</key>
     <string>io.github.onegaop.gitboard</string>
     <key>CFBundleVersion</key>
-    <string>2.0.0</string>
+    <string>1.0.0</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.0.0</string>
+    <string>1.0.0</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleExecutable</key>
     <string>GitBoard</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
+    <key>UTExportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>io.github.onegaop.gitboard.board-item</string>
+            <key>UTTypeConformsTo</key>
+            <array><string>public.data</string></array>
+        </dict>
+    </array>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>
@@ -180,6 +192,8 @@ PLIST
 
 codesign --force --deep --sign - "$APP_BUNDLE"
 touch "$APP_BUNDLE"
-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP_BUNDLE" >/dev/null 2>&1 || true
+if [[ "$APP_BUNDLE" == "/Applications/${APP_NAME}.app" ]]; then
+    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP_BUNDLE" >/dev/null 2>&1 || true
+fi
 echo "=== DONE: ${APP_BUNDLE} ==="
 du -sh "$APP_BUNDLE"

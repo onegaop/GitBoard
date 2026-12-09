@@ -1,6 +1,8 @@
 import AppKit
 import Foundation
+import os
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum TableGroupingMode: String, CaseIterable, Identifiable {
     case byStatus = "按状态"
@@ -27,6 +29,7 @@ final class BoardStore: ObservableObject {
     @Published var groupingMode: TableGroupingMode = .byGroup
     @Published var statusQuickFilter: StatusQuickFilter? = nil
     @Published var selectedRepoID: UUID? = nil
+    @Published private(set) var selectedStandaloneRepoIDs: Set<UUID> = []
     @Published var expandedRepoIDs: Set<UUID> = []
     @Published var showInspector: Bool = false
     @Published var searchText: String = ""
@@ -40,7 +43,40 @@ final class BoardStore: ObservableObject {
     @Published var focusSearchTrigger: Int = 0
     @Published var statusBannerMessage: String? = nil
     @Published var statusBannerIsError: Bool = false
-    @Published var draggingItem: BoardDragItem? = nil
+    @Published private(set) var activeDrag: BoardDragPayload?
+    private var dragStartedAt: DispatchTime?
+    private let dragLog = Logger(subsystem: "io.github.onegaop.gitboard", category: "drag")
+
+    var draggingItem: BoardDragItem? {
+        guard case .single(let item) = activeDrag else { return nil }
+        return item
+    }
+
+    var isRootBatchDrag: Bool {
+        if case .rootRepos = activeDrag { return true }
+        return false
+    }
+
+    func beginDrag(_ item: BoardDragItem) -> NSItemProvider {
+        var payload = BoardDragPayload.single(item)
+        if case .repo(let id) = item, selectedStandaloneRepoIDs.contains(id) {
+            // Never pull hidden rows into a drag after changing the search or scope.
+            let standalone = Set(config.ungroupedRepos.map(\.id))
+            let visibleSelected = selectedStandaloneRepoIDs.intersection(standalone)
+                .intersection(displayedRepos.map(\.id))
+            if visibleSelected.count > 1, visibleSelected.contains(id) {
+                payload = .rootRepos(visibleSelected)
+            }
+        }
+        dragStartedAt = .now()
+        activeDrag = payload
+        return payload.itemProvider()
+    }
+
+    func endDrag() {
+        activeDrag = nil
+        dragStartedAt = nil
+    }
 
     /// Preserves display order while user is navigating/inspecting so background updates never cause row jumping
     private var stableOrderIDs: [UUID] = []
@@ -315,8 +351,32 @@ final class BoardStore: ObservableObject {
     // MARK: - Selection, Worktree Expansion & Keyboard Navigation
 
     func selectRepo(_ repoID: UUID?) {
+        if !selectedStandaloneRepoIDs.isEmpty { selectedStandaloneRepoIDs.removeAll() }
         selectedRepoID = repoID
         if let repoID, let repo = allRepos.first(where: { $0.id == repoID }) {
+            Task { await loadDetailsIfNeeded(for: repo, force: false) }
+        }
+    }
+
+    func toggleStandaloneRepoSelection(_ id: UUID) {
+        let standalone = Set(config.ungroupedRepos.map(\.id))
+        guard standalone.contains(id) else { return }
+        if selectedStandaloneRepoIDs.isEmpty, let current = selectedRepoID, standalone.contains(current),
+           displayedRepos.contains(where: { $0.id == current }) {
+            selectedStandaloneRepoIDs.insert(current)
+        }
+        if selectedStandaloneRepoIDs.remove(id) == nil {
+            selectedStandaloneRepoIDs.insert(id)
+        }
+        if let selectedRepoID, selectedStandaloneRepoIDs.contains(selectedRepoID) { return }
+        // An unselected row must not stay highlighted as the inspector's active repository.
+        let remaining = selectedStandaloneRepoIDs
+        let primary = config.rootItems.compactMap { item -> UUID? in
+            guard case .repo(let repoID) = item, remaining.contains(repoID) else { return nil }
+            return repoID
+        }.first
+        selectedRepoID = primary
+        if let primary, let repo = config.ungroupedRepos.first(where: { $0.id == primary }) {
             Task { await loadDetailsIfNeeded(for: repo, force: false) }
         }
     }
@@ -367,6 +427,54 @@ final class BoardStore: ObservableObject {
         save()
     }
 
+    var installedTerminalOptions: [TerminalAppOption] {
+        TerminalAppOption.knownOrdered.filter { opt in
+            NSWorkspace.shared.urlForApplication(withBundleIdentifier: opt.rawValue) != nil
+        }
+    }
+
+    var customTerminalDisplayName: String? {
+        guard let path = config.customTerminalAppPath, !path.isEmpty else { return nil }
+        return ((path as NSString).lastPathComponent as NSString).deletingPathExtension
+    }
+
+    var activeTerminalDisplayName: String {
+        switch config.preferredTerminal {
+        case .auto:
+            if let first = installedTerminalOptions.first {
+                return first.shortName
+            }
+            return "Terminal"
+        case .custom:
+            return customTerminalDisplayName ?? "Terminal"
+        default:
+            return config.preferredTerminal.shortName
+        }
+    }
+
+    func setPreferredTerminal(_ option: TerminalAppOption) {
+        config.preferredTerminal = option
+        save()
+        showBanner("默认终端已切换为 \(activeTerminalDisplayName)")
+    }
+
+    func pickCustomTerminalApp() {
+        let panel = NSOpenPanel()
+        panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "设为默认终端"
+        panel.message = "选择要用于打开仓库目录的终端应用（.app）"
+        if panel.runModal() == .OK, let url = panel.url {
+            config.customTerminalAppPath = url.path
+            config.preferredTerminal = .custom
+            save()
+            showBanner("默认终端已设为 \(activeTerminalDisplayName)")
+        }
+    }
+
     // MARK: - Persistence & SourceTree Import
 
     func load() {
@@ -387,6 +495,10 @@ final class BoardStore: ObservableObject {
     }
 
     func save() {
+        if !config.rootOrder.isEmpty {
+            let order = config.rootItems
+            if order != config.rootOrder { config.rootOrder = order }
+        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         if let data = try? encoder.encode(config) {
@@ -400,6 +512,8 @@ final class BoardStore: ObservableObject {
             if replaceExisting {
                 config.groups = imported.groups
                 config.ungroupedRepos = imported.ungroupedRepos
+                config.rootOrder = []
+                selectedStandaloneRepoIDs.removeAll()
             } else {
                 var existingPaths = Set(allRepos.map(\.path))
                 for group in imported.groups {
@@ -447,29 +561,42 @@ final class BoardStore: ObservableObject {
     }
 
     func moveGroup(_ groupID: UUID, offset: Int) {
-        guard let idx = config.groups.firstIndex(where: { $0.id == groupID }) else { return }
-        let target = idx + offset
-        guard target >= 0 && target < config.groups.count else { return }
-        config.groups.swapAt(idx, target)
-        save()
+        let order = config.rootItems
+        guard let index = order.firstIndex(of: .group(groupID)),
+              order.indices.contains(index + offset) else { return }
+        reorderRoot(.group(groupID), relativeTo: order[index + offset], after: offset > 0)
     }
 
-    func reorderGroup(draggedID: UUID, targetID: UUID, insertAfter: Bool) {
-        guard draggedID != targetID,
-              let fromIdx = config.groups.firstIndex(where: { $0.id == draggedID })
-        else { return }
-        let moved = config.groups.remove(at: fromIdx)
-        guard let targetIdx = config.groups.firstIndex(where: { $0.id == targetID }) else {
-            config.groups.insert(moved, at: min(fromIdx, config.groups.count))
-            return
-        }
-        let insertIdx = max(0, min(config.groups.count, insertAfter ? targetIdx + 1 : targetIdx))
-        config.groups.insert(moved, at: insertIdx)
+    func reorderRoot(_ item: BoardDragItem, relativeTo anchor: BoardDragItem, after: Bool) {
+        applyRootReorder { $0.reorderRoot(item, relativeTo: anchor, after: after) }
+    }
+
+    @discardableResult
+    func reorderRootRepos(_ ids: Set<UUID>, relativeTo anchor: BoardDragItem, after: Bool) -> Bool {
+        applyRootReorder { $0.reorderRootRepos(ids, relativeTo: anchor, after: after) }
+    }
+
+    @discardableResult
+    private func applyRootReorder(_ reorder: (inout BoardConfig) -> Bool) -> Bool {
+        let entered = DispatchTime.now()
+        var next = config
+        guard reorder(&next), next != config else { return false }
+        config = next
         save()
+        let handledMS = (DispatchTime.now().uptimeNanoseconds - entered.uptimeNanoseconds) / 1_000_000
+        if let dragStartedAt {
+            let gestureMS = (entered.uptimeNanoseconds - dragStartedAt.uptimeNanoseconds) / 1_000_000
+            dragLog.info("Root reorder: gesture \(gestureMS, privacy: .public) ms, apply and save \(handledMS, privacy: .public) ms")
+        }
+        return true
     }
 
     func reorderRepo(draggedID: UUID, targetRepoID: UUID, targetGroupID: UUID?, insertAfter: Bool) {
         guard draggedID != targetRepoID else { return }
+        if targetGroupID == nil {
+            reorderRoot(.repo(draggedID), relativeTo: .repo(targetRepoID), after: insertAfter)
+            return
+        }
 
         var found: RepoEntry?
         for gIdx in config.groups.indices {
@@ -484,6 +611,7 @@ final class BoardStore: ObservableObject {
         guard let repo = found else { return }
 
         if let targetGroupID, let gIdx = config.groups.firstIndex(where: { $0.id == targetGroupID }) {
+            selectedStandaloneRepoIDs.remove(draggedID)
             if let tIdx = config.groups[gIdx].repos.firstIndex(where: { $0.id == targetRepoID }) {
                 let insertIdx = max(0, min(config.groups[gIdx].repos.count, insertAfter ? tIdx + 1 : tIdx))
                 config.groups[gIdx].repos.insert(repo, at: insertIdx)
@@ -613,6 +741,20 @@ final class BoardStore: ObservableObject {
         }
     }
 
+    func setRepoIconOverride(_ repoID: UUID, kind: RepoProjectKind?) {
+        for gIdx in config.groups.indices {
+            if let rIdx = config.groups[gIdx].repos.firstIndex(where: { $0.id == repoID }) {
+                config.groups[gIdx].repos[rIdx].iconOverride = kind
+                save()
+                return
+            }
+        }
+        if let rIdx = config.ungroupedRepos.firstIndex(where: { $0.id == repoID }) {
+            config.ungroupedRepos[rIdx].iconOverride = kind
+            save()
+        }
+    }
+
     func moveRepo(_ repoID: UUID, toGroup targetGroupID: UUID?) {
         var found: RepoEntry?
         for gIdx in config.groups.indices {
@@ -627,6 +769,7 @@ final class BoardStore: ObservableObject {
         guard let repo = found else { return }
 
         if let targetGroupID, let idx = config.groups.firstIndex(where: { $0.id == targetGroupID }) {
+            selectedStandaloneRepoIDs.remove(repoID)
             config.groups[idx].repos.append(repo)
         } else {
             config.ungroupedRepos.append(repo)
@@ -644,6 +787,7 @@ final class BoardStore: ObservableObject {
         statuses.removeValue(forKey: repoID)
         details.removeValue(forKey: repoID)
         expandedRepoIDs.remove(repoID)
+        selectedStandaloneRepoIDs.remove(repoID)
         if selectedRepoID == repoID { selectedRepoID = nil }
         save()
         recomputeOrder()
@@ -914,9 +1058,45 @@ final class BoardStore: ObservableObject {
     }
 
     func openInTerminal(path: String) {
-        if let itermURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.googlecode.iterm2") {
-            let cfg = NSWorkspace.OpenConfiguration()
-            NSWorkspace.shared.open([URL(fileURLWithPath: path)], withApplicationAt: itermURL, configuration: cfg)
+        let dirURL = URL(fileURLWithPath: path)
+        let cfg = NSWorkspace.OpenConfiguration()
+
+        func launch(appURL: URL) {
+            NSWorkspace.shared.open([dirURL], withApplicationAt: appURL, configuration: cfg) { _, error in
+                if let error {
+                    Task { @MainActor in
+                        self.showBanner("打开终端失败：\(error.localizedDescription)", isError: true)
+                    }
+                }
+            }
+        }
+
+        switch config.preferredTerminal {
+        case .custom:
+            if let customPath = config.customTerminalAppPath,
+               FileManager.default.fileExists(atPath: customPath)
+            {
+                launch(appURL: URL(fileURLWithPath: customPath))
+                return
+            }
+            showBanner("未找到自定义终端，已回退到系统终端", isError: true)
+        case .auto:
+            for opt in TerminalAppOption.knownOrdered {
+                if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: opt.rawValue) {
+                    launch(appURL: appURL)
+                    return
+                }
+            }
+        default:
+            if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: config.preferredTerminal.rawValue) {
+                launch(appURL: appURL)
+                return
+            }
+            showBanner("未找到「\(config.preferredTerminal.displayName)」，已回退到系统终端", isError: true)
+        }
+
+        if let fallback = NSWorkspace.shared.urlForApplication(withBundleIdentifier: TerminalAppOption.terminal.rawValue) {
+            launch(appURL: fallback)
             return
         }
         let proc = Process()

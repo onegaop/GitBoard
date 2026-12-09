@@ -182,10 +182,128 @@ enum GitService {
                 status.scanError = mainErr
             }
         }
+        status.detectedKind = detectProjectKind(at: cleanPath)
         let names = await branchNamesTask
         if names.succeeded { status.searchableBranches = names.stdout.split(separator: "\n").map(String.init) }
         status.lastCheckedAt = Date()
         return status
+    }
+
+    private static func detectProjectKind(at path: String) -> RepoProjectKind {
+        let fm = FileManager.default
+        let items = (try? fm.contentsOfDirectory(atPath: path)) ?? []
+        let itemSet = Set(items)
+        let lowerSet = Set(items.map { $0.lowercased() })
+
+        func exists(_ rel: String) -> Bool {
+            fm.fileExists(atPath: (path as NSString).appendingPathComponent(rel))
+        }
+
+        // Fastlane / CI dedicated repo
+        if itemSet.contains("Fastfile") || (exists("fastlane/Fastfile") && !itemSet.contains("Podfile") && !itemSet.contains("package.json") && !itemSet.contains("build.gradle") && !itemSet.contains("build.gradle.kts")) {
+            return .fastlane
+        }
+
+        // HarmonyOS
+        if itemSet.contains("oh-package.json5") || itemSet.contains("build-profile.json5") || itemSet.contains("AppScope") {
+            return .harmonyOS
+        }
+
+        // Flutter
+        if itemSet.contains("pubspec.yaml") {
+            return .flutter
+        }
+
+        // Mini Program (WeChat / Alipay / Taro)
+        if itemSet.contains("project.config.json") || itemSet.contains("project.private.config.json") || itemSet.contains("app.wxss") {
+            return .miniProgram
+        }
+
+        // Package.json inspection (React Native vs Mini Program vs Backend vs Web/H5)
+        if itemSet.contains("package.json") {
+            let pkgPath = (path as NSString).appendingPathComponent("package.json")
+            if let data = try? Data(contentsOf: URL(fileURLWithPath: pkgPath)),
+               let text = String(data: data.prefix(16384), encoding: .utf8)?.lowercased()
+            {
+                if text.contains("\"react-native\"") || text.contains("\"expo\"") || (itemSet.contains("ios") && itemSet.contains("android") && text.contains("metro")) {
+                    return .reactNative
+                }
+                if text.contains("\"@tarojs/") || text.contains("\"miniprogram") || text.contains("\"uni-app\"") {
+                    return .miniProgram
+                }
+                let hasWebFramework = text.contains("\"vue\"")
+                    || text.contains("\"react\"")
+                    || text.contains("\"react-dom\"")
+                    || text.contains("\"vite\"")
+                    || text.contains("\"next\"")
+                    || text.contains("\"nuxt\"")
+                    || text.contains("\"webpack\"")
+                    || text.contains("\"svelte\"")
+                    || text.contains("\"@angular/")
+                    || text.contains("\"umi\"")
+                if hasWebFramework {
+                    return .web
+                }
+                let hasBackendFramework = text.contains("\"express\"")
+                    || text.contains("\"koa\"")
+                    || text.contains("\"@nestjs/")
+                    || text.contains("\"fastify\"")
+                    || text.contains("\"egg\"")
+                    || text.contains("\"hono\"")
+                    || text.contains("\"midway\"")
+                if hasBackendFramework {
+                    return .backend
+                }
+            }
+            if lowerSet.contains("index.html") || lowerSet.contains("public") || lowerSet.contains("vite.config.ts") || lowerSet.contains("vite.config.js") {
+                return .web
+            }
+            return .backend
+        }
+
+        // iOS / Xcode
+        if itemSet.contains("Podfile")
+            || items.contains(where: { $0.hasSuffix(".xcodeproj") || $0.hasSuffix(".xcworkspace") })
+        {
+            return .ios
+        }
+
+        // Android
+        if itemSet.contains("build.gradle")
+            || itemSet.contains("build.gradle.kts")
+            || itemSet.contains("settings.gradle")
+            || itemSet.contains("settings.gradle.kts")
+            || exists("app/src/main/AndroidManifest.xml")
+        {
+            return .android
+        }
+
+        // Swift Package
+        if itemSet.contains("Package.swift") {
+            return .swift
+        }
+
+        // Backend stacks
+        if itemSet.contains("go.mod")
+            || itemSet.contains("pom.xml")
+            || itemSet.contains("Cargo.toml")
+            || itemSet.contains("pyproject.toml")
+            || itemSet.contains("requirements.txt")
+        {
+            return .backend
+        }
+
+        // Static web
+        if lowerSet.contains("index.html") {
+            return .web
+        }
+
+        // CLI / Scripts
+        if itemSet.contains("Makefile") || itemSet.contains("Dockerfile") {
+            return .cliTool
+        }
+
+        return .generic
     }
 
     private struct ParsedWorktree {

@@ -194,12 +194,12 @@ struct BoardView: View {
             }
             .onKeyPress(.rightArrow) {
                 guard !searchFocused, let id = store.selectedRepoID else { return .ignored }
-                withAnimation(uiAnim) { store.setWorktreesExpanded(id, expanded: true) }
+                store.setWorktreesExpanded(id, expanded: true)
                 return .handled
             }
             .onKeyPress(.leftArrow) {
                 guard !searchFocused, let id = store.selectedRepoID else { return .ignored }
-                withAnimation(uiAnim) { store.setWorktreesExpanded(id, expanded: false) }
+                store.setWorktreesExpanded(id, expanded: false)
                 return .handled
             }
             .onKeyPress(.return) {
@@ -371,7 +371,8 @@ struct BoardView: View {
                     .onChange(of: store.selectedRepoID) { _, newID in
                         if let newID {
                             withAnimation(uiAnim) {
-                                proxy.scrollTo(newID, anchor: .center)
+                                // Reveal off-screen keyboard selection without recentering a visible row.
+                                proxy.scrollTo(newID)
                             }
                         }
                     }
@@ -384,72 +385,63 @@ struct BoardView: View {
     private var groupedCardsContent: some View {
         let visibleIDs = Set(store.displayedRepos.map(\.id))
 
-        ForEach(Array(store.config.groups.enumerated()), id: \.element.id) { gIndex, group in
-            let visibleRepos = group.repos.filter { visibleIDs.contains($0.id) }
-            let isExpanded = group.isExpanded || store.hasActiveFilter
+        let items = store.config.rootItems
+        let groups = Dictionary(uniqueKeysWithValues: store.config.groups.map { ($0.id, $0) })
+        let ungrouped = Dictionary(uniqueKeysWithValues: store.config.ungroupedRepos.map { ($0.id, $0) })
 
-            if !visibleRepos.isEmpty || !store.hasActiveFilter {
-                let health = store.groupHealth(for: visibleRepos)
-                GroupCardSection(
-                    groupID: group.id,
-                    store: store,
-                    title: group.name,
-                    iconName: isExpanded ? "folder.fill" : "folder",
-                    iconTint: StudioPalette.accent,
-                    repoCount: visibleRepos.count,
-                    health: health,
-                    isExpanded: isExpanded,
-                    canMoveUp: gIndex > 0,
-                    canMoveDown: gIndex < store.config.groups.count - 1,
-                    allowGroupActions: true,
-                    onToggle: {
-                        withAnimation(uiAnim) { store.toggleGroupExpanded(group.id) }
-                    },
-                    onAddRepo: { store.pickAndAddRepo(toGroup: group.id) },
-                    onFetchGroup: { Task { await store.fetchGroup(group) } },
-                    onMoveUp: { store.moveGroup(group.id, offset: -1) },
-                    onMoveDown: { store.moveGroup(group.id, offset: 1) },
-                    onRename: {
-                        renameGroupText = group.name
-                        renamingGroup = group
-                    },
-                    onDelete: { store.deleteGroup(group.id, moveReposToUngrouped: true) },
-                    onDropURLs: { urls in store.handleDroppedURLs(urls, toGroup: group.id) }
-                ) {
-                    ForEach(Array(visibleRepos.enumerated()), id: \.element.id) { idx, repo in
-                        DraggableRepoRowWrapper(
-                            repoID: repo.id,
-                            groupID: group.id,
-                            store: store,
-                            enabled: true
-                        ) {
-                            repoRowWithWorktrees(repo: repo, groupTag: nil, showDivider: idx < visibleRepos.count - 1)
+        ForEach(Array(items.enumerated()), id: \.element) { index, item in
+            switch item {
+            case .group(let id):
+                if let group = groups[id] {
+                    let visibleRepos = group.repos.filter { visibleIDs.contains($0.id) }
+                    if !visibleRepos.isEmpty || !store.hasActiveFilter {
+                        groupCard(group, visibleRepos: visibleRepos, index: index, count: items.count)
+                    }
+                }
+            case .repo(let id):
+                if let repo = ungrouped[id], visibleIDs.contains(id) {
+                    DraggableRepoRowWrapper(repoID: id, groupID: nil, store: store, enabled: true) {
+                        StandaloneReposCard {
+                            repoRowWithWorktrees(repo: repo, groupTag: nil, showDivider: false, allowsBatchSelection: true)
                         }
                     }
                 }
             }
         }
 
-        let visibleUngrouped = store.config.ungroupedRepos.filter { visibleIDs.contains($0.id) }
+        if ungrouped.values.allSatisfy({ !visibleIDs.contains($0.id) }), case .repo = store.draggingItem {
+            EmptyUngroupedDropTarget(store: store)
+        }
+    }
 
-        if !visibleUngrouped.isEmpty {
-            StandaloneReposCard(
-                store: store,
-                onDropURLs: { urls in store.handleDroppedURLs(urls, toGroup: nil) }
-            ) {
-                ForEach(Array(visibleUngrouped.enumerated()), id: \.element.id) { idx, repo in
-                    DraggableRepoRowWrapper(
-                        repoID: repo.id,
-                        groupID: nil,
-                        store: store,
-                        enabled: true
-                    ) {
-                        repoRowWithWorktrees(repo: repo, groupTag: nil, showDivider: idx < visibleUngrouped.count - 1)
-                    }
+    private func groupCard(_ group: RepoGroup, visibleRepos: [RepoEntry], index: Int, count: Int) -> some View {
+        let isExpanded = group.isExpanded || store.hasActiveFilter
+        return GroupCardSection(
+            groupID: group.id,
+            store: store,
+            title: group.name,
+            iconName: isExpanded ? "folder.fill" : "folder",
+            iconTint: StudioPalette.accent,
+            repoCount: visibleRepos.count,
+            health: store.groupHealth(for: visibleRepos),
+            isExpanded: isExpanded,
+            canMoveUp: index > 0,
+            canMoveDown: index < count - 1,
+            allowGroupActions: true,
+            onToggle: { withAnimation(uiAnim) { store.toggleGroupExpanded(group.id) } },
+            onAddRepo: { store.pickAndAddRepo(toGroup: group.id) },
+            onFetchGroup: { Task { await store.fetchGroup(group) } },
+            onMoveUp: { store.moveGroup(group.id, offset: -1) },
+            onMoveDown: { store.moveGroup(group.id, offset: 1) },
+            onRename: { renameGroupText = group.name; renamingGroup = group },
+            onDelete: { store.deleteGroup(group.id, moveReposToUngrouped: true) },
+            onDropURLs: { urls in store.handleDroppedURLs(urls, toGroup: group.id) }
+        ) {
+            ForEach(Array(visibleRepos.enumerated()), id: \.element.id) { idx, repo in
+                DraggableRepoRowWrapper(repoID: repo.id, groupID: group.id, store: store, enabled: true) {
+                    repoRowWithWorktrees(repo: repo, groupTag: nil, showDivider: idx < visibleRepos.count - 1)
                 }
             }
-        } else if case .repo = store.draggingItem {
-            EmptyUngroupedDropTarget(store: store)
         }
     }
 
@@ -498,7 +490,9 @@ struct BoardView: View {
     }
 
     @ViewBuilder
-    private func repoRowWithWorktrees(repo: RepoEntry, groupTag: String?, showDivider: Bool) -> some View {
+    private func repoRowWithWorktrees(
+        repo: RepoEntry, groupTag: String?, showDivider: Bool, allowsBatchSelection: Bool = false
+    ) -> some View {
         let status = store.statusFor(repo)
         let isExpanded = store.expandedRepoIDs.contains(repo.id)
 
@@ -508,16 +502,23 @@ struct BoardView: View {
                 status: status,
                 groupTag: groupTag,
                 isSelected: store.selectedRepoID == repo.id,
+                isBatchSelected: allowsBatchSelection && store.selectedStandaloneRepoIDs.contains(repo.id),
                 isWorktreesExpanded: isExpanded,
                 groups: store.config.groups,
+                terminalName: store.activeTerminalDisplayName,
                 onSelect: { store.selectRepo(repo.id) },
+                onToggleBatchSelection: allowsBatchSelection ? { store.toggleStandaloneRepoSelection(repo.id) } : nil,
                 onDoubleClick: { store.openInSourceTree(path: repo.path) },
                 onOpenInspector: {
-                    store.selectRepo(repo.id)
-                    store.showInspector = true
+                    if store.selectedRepoID == repo.id && store.showInspector {
+                        store.showInspector = false
+                    } else {
+                        store.selectRepo(repo.id)
+                        store.showInspector = true
+                    }
                 },
                 onToggleWorktrees: {
-                    withAnimation(uiAnim) { store.toggleWorktreesExpanded(repo.id) }
+                    store.toggleWorktreesExpanded(repo.id)
                 },
                 onRefreshLocal: { Task { await store.refreshLocal(repo: repo, preserveOrder: true) } },
                 onFetch: { Task { await store.fetch(repo: repo) } },
@@ -527,6 +528,7 @@ struct BoardView: View {
                 onCopyBranch: { store.copyText(status.mainWorktree.branch, label: "分支名") },
                 onCopyPath: { store.copyText(repo.path, label: "仓库路径") },
                 onMoveToGroup: { gid in store.moveRepo(repo.id, toGroup: gid) },
+                onSetIconOverride: { kind in store.setRepoIconOverride(repo.id, kind: kind) },
                 onRename: {
                     renameRepoText = repo.name
                     renamingRepo = repo
@@ -537,6 +539,7 @@ struct BoardView: View {
 
             if isExpanded && !status.isMissing && !status.isNotGitRepo {
                 WorktreeExpandedSection(repo: repo, status: status, store: store)
+                    .transition(.identity)
             }
 
             if showDivider {
@@ -554,23 +557,28 @@ struct BoardView: View {
     private var bottomStatusBar: some View {
         HStack(spacing: 10) {
             HStack(spacing: 8) {
-                Text("共 \(store.totalRepoCount) 个仓库")
+                Text("\(store.totalRepoCount) 个仓库")
                     .fontWeight(.medium)
                     .foregroundStyle(StudioPalette.textSecondary)
+                    .fixedSize()
+                if store.groupingMode == .byGroup && store.selectedStandaloneRepoIDs.count > 1 {
+                    Label("已选 \(store.selectedStandaloneRepoIDs.count)", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(StudioPalette.accent)
+                        .fixedSize()
+                        .help("⌘ 点击增减选中仓库，拖动其中任意一项可一起排序")
+                }
+                if store.criticalRepoCount > 0 || store.localChangesRepoCount > 0 || store.remoteDeltaRepoCount > 0 {
+                    Rectangle().fill(StudioPalette.border).frame(width: 1, height: 11)
+                }
                 if store.criticalRepoCount > 0 {
-                    Text("· \(store.criticalRepoCount) 冲突/失联")
-                        .fontWeight(.semibold)
-                        .foregroundStyle(StudioPalette.critical)
+                    footerMetric("异常", count: store.criticalRepoCount, icon: "exclamationmark.triangle", accent: StudioPalette.critical)
+                        .help("存在冲突、目录失联或读取失败的仓库")
                 }
                 if store.localChangesRepoCount > 0 {
-                    Text("· \(store.localChangesRepoCount) 本地改动")
-                        .fontWeight(.medium)
-                        .foregroundStyle(StudioPalette.warning)
+                    footerMetric("本地改动", count: store.localChangesRepoCount, icon: "pencil", accent: StudioPalette.textSecondary)
                 }
                 if store.remoteDeltaRepoCount > 0 {
-                    Text("· \(store.remoteDeltaRepoCount) 远端差异")
-                        .fontWeight(.medium)
-                        .foregroundStyle(StudioPalette.accent)
+                    footerMetric("远端差异", count: store.remoteDeltaRepoCount, icon: "arrow.up.arrow.down", accent: StudioPalette.textSecondary)
                 }
             }
             .font(.system(size: 11.5).monospacedDigit())
@@ -600,6 +608,12 @@ struct BoardView: View {
                 .fill(StudioPalette.border)
                 .frame(width: 1, height: 12)
 
+            terminalPickerMenu
+
+            Rectangle()
+                .fill(StudioPalette.border)
+                .frame(width: 1, height: 12)
+
             Button {
                 showingShortcutsPopover.toggle()
             } label: {
@@ -624,6 +638,82 @@ struct BoardView: View {
         .padding(.horizontal, 16)
         .frame(height: 28)
         .background(StudioPalette.surfaceHeader)
+    }
+
+    private func footerMetric(_ title: String, count: Int, icon: String, accent: Color) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon).font(.system(size: 10, weight: .medium)).foregroundStyle(accent)
+            Text(title).foregroundStyle(StudioPalette.textSecondary)
+            Text("\(count)").fontWeight(.semibold).foregroundStyle(accent)
+        }
+        .fixedSize()
+        .accessibilityLabel("\(title) \(count) 个仓库")
+    }
+
+    private var terminalPickerMenu: some View {
+        Menu {
+            Button {
+                store.setPreferredTerminal(.auto)
+            } label: {
+                if store.config.preferredTerminal == .auto {
+                    Label("自动检测（当前：\(store.activeTerminalDisplayName)）", systemImage: "checkmark")
+                } else {
+                    Text("自动检测")
+                }
+            }
+
+            Divider()
+
+            ForEach(store.installedTerminalOptions) { opt in
+                Button {
+                    store.setPreferredTerminal(opt)
+                } label: {
+                    if store.config.preferredTerminal == opt {
+                        Label(opt.displayName, systemImage: "checkmark")
+                    } else {
+                        Text(opt.displayName)
+                    }
+                }
+            }
+
+            if let customName = store.customTerminalDisplayName {
+                Divider()
+                Button {
+                    store.setPreferredTerminal(.custom)
+                } label: {
+                    if store.config.preferredTerminal == .custom {
+                        Label(customName, systemImage: "checkmark")
+                    } else {
+                        Text(customName)
+                    }
+                }
+            }
+
+            Divider()
+
+            Button("选择其他终端应用…") {
+                store.pickCustomTerminalApp()
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "terminal")
+                    .font(.system(size: 10.5))
+                Text("终端: \(store.activeTerminalDisplayName)")
+                    .font(.system(size: 11.5, weight: .medium))
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(StudioPalette.textMuted)
+            }
+            .foregroundStyle(StudioPalette.textSecondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("选择打开仓库目录时使用的默认终端（支持 Rex / iTerm2 / Ghostty / Warp / Terminal / 自定义应用）")
     }
 
     private func formatHHMMSS(_ date: Date) -> String {
@@ -907,6 +997,7 @@ private struct GroupCardSection<Content: View>: View {
     @State private var isHeaderHovered = false
     @State private var isDropTarget = false
     @State private var cardHeight: CGFloat = 44
+    @State private var headerHeight: CGFloat = 35
     @State private var dropEdge: DropInsertionEdge? = nil
 
     private var isHighlighted: Bool {
@@ -915,6 +1006,8 @@ private struct GroupCardSection<Content: View>: View {
 
     var body: some View {
         cardContent
+            .overlay(alignment: .top) { groupEdgeTarget(.before) }
+            .overlay(alignment: .bottom) { groupEdgeTarget(.after) }
             .overlay(alignment: .top) {
                 if dropEdge == .before {
                     DropInsertionBar(color: StudioPalette.accent)
@@ -929,10 +1022,44 @@ private struct GroupCardSection<Content: View>: View {
             }
     }
 
+    private var hasRepoDrag: Bool {
+        if case .repo = store.draggingItem { return true }
+        return store.isRootBatchDrag
+    }
+
+    @ViewBuilder
+    private func groupEdgeTarget(_ edge: DropInsertionEdge) -> some View {
+        if let groupID, hasRepoDrag {
+            Rectangle()
+                .fill(.clear)
+                .frame(height: min(12, cardHeight * 0.25))
+                .contentShape(Rectangle())
+                .onDrop(
+                    of: [.gitBoardItem],
+                    delegate: GroupCardDropDelegate(
+                        groupID: groupID,
+                        store: store,
+                        cardHeight: cardHeight,
+                        onDropURLs: onDropURLs,
+                        dropEdge: $dropEdge,
+                        fixedEdge: edge
+                    )
+                )
+                .accessibilityHidden(true)
+        }
+    }
+
     @ViewBuilder
     private var cardContent: some View {
         let base = VStack(spacing: 0) {
             draggableHeaderBar
+                .background {
+                    GeometryReader { proxy in
+                        Color.clear
+                            .onAppear { headerHeight = proxy.size.height }
+                            .onChange(of: proxy.size.height) { _, height in headerHeight = height }
+                    }
+                }
             if isExpanded {
                 expandedBody
             }
@@ -954,13 +1081,14 @@ private struct GroupCardSection<Content: View>: View {
 
         if let groupID {
             base.onDrop(
-                of: [.plainText, .fileURL],
+                of: [.gitBoardItem, .fileURL],
                 delegate: GroupCardDropDelegate(
                     groupID: groupID,
                     store: store,
                     cardHeight: cardHeight,
                     onDropURLs: onDropURLs,
-                    dropEdge: $dropEdge
+                    dropEdge: $dropEdge,
+                    batchHeaderHeight: headerHeight
                 )
             )
         } else {
@@ -975,8 +1103,7 @@ private struct GroupCardSection<Content: View>: View {
         if let groupID {
             headerBar
                 .onDrag {
-                    store.draggingItem = .group(groupID)
-                    return NSItemProvider(object: BoardDragItem.group(groupID).payload as NSString)
+                    store.beginDrag(.group(groupID))
                 }
         } else {
             headerBar
@@ -1026,9 +1153,6 @@ private struct GroupCardSection<Content: View>: View {
             if allowGroupActions { onToggle() }
         }
         .onHover { hovering in
-            if hovering && store.draggingItem != nil && NSEvent.pressedMouseButtons == 0 {
-                store.draggingItem = nil
-            }
             withAnimation(.easeOut(duration: 0.14)) { isHeaderHovered = hovering }
         }
         .contextMenu {
@@ -1079,6 +1203,7 @@ private struct GroupCardSection<Content: View>: View {
                     .foregroundStyle(StudioPalette.textSecondary)
             }
             .buttonStyle(.plain)
+            .disabled(repoCount == 0)
             .help("获取此分组全部远端引用")
 
             Button(action: onAddRepo) {
@@ -1090,15 +1215,14 @@ private struct GroupCardSection<Content: View>: View {
             .help("添加本地仓库到此分组")
             .accessibilityLabel("添加本地仓库到此分组")
         }
-        .opacity(isHeaderHovered ? 1 : 0)
-        .allowsHitTesting(isHeaderHovered)
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     @ViewBuilder
     private var expandedBody: some View {
         Rectangle().fill(StudioPalette.hairline).frame(height: 1)
         if repoCount == 0 {
-            Text("拖入仓库或本地目录，或悬停标题栏点击 + 添加")
+            Text("拖入仓库或本地目录，或点击标题栏的 + 添加")
                 .font(.system(size: 12))
                 .foregroundStyle(StudioPalette.textMuted)
                 .frame(maxWidth: .infinity)
@@ -1128,31 +1252,18 @@ private struct GroupCardSection<Content: View>: View {
 // MARK: - Headerless Root-Level Container for Ungrouped Repositories
 
 private struct StandaloneReposCard<Content: View>: View {
-    let store: BoardStore
-    let onDropURLs: ([URL]) -> Void
     @ViewBuilder let content: () -> Content
 
-    @State private var isDropTarget = false
-
     var body: some View {
-        VStack(spacing: 0) {
-            content()
-        }
-        .background(isDropTarget ? StudioPalette.accentTint.opacity(0.35) : StudioPalette.surface)
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(isDropTarget ? StudioPalette.accent : StudioPalette.border, lineWidth: isDropTarget ? 1.6 : 1)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .shadow(color: Color.black.opacity(0.03), radius: 2, y: 1)
-        .onDrop(
-            of: [.plainText, .fileURL],
-            delegate: UngroupedZoneDropDelegate(
-                store: store,
-                onDropURLs: onDropURLs,
-                isTargeted: $isDropTarget
+        VStack(spacing: 0) { content() }
+            .background(StudioPalette.surface)
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(StudioPalette.border, lineWidth: 1)
+                    .allowsHitTesting(false)
             )
-        )
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .shadow(color: Color.black.opacity(0.03), radius: 2, y: 1)
     }
 }
 
@@ -1191,11 +1302,10 @@ private struct DraggableRepoRowWrapper<Content: View>: View {
                     }
                 }
                 .onDrag {
-                    store.draggingItem = .repo(repoID)
-                    return NSItemProvider(object: BoardDragItem.repo(repoID).payload as NSString)
+                    store.beginDrag(.repo(repoID))
                 }
                 .onDrop(
-                    of: [.plainText, .fileURL],
+                    of: [.gitBoardItem, .fileURL],
                     delegate: RepoRowDropDelegate(
                         targetRepoID: repoID,
                         targetGroupID: groupID,
@@ -1204,11 +1314,6 @@ private struct DraggableRepoRowWrapper<Content: View>: View {
                         dropEdge: $dropEdge
                     )
                 )
-                .onHover { hovering in
-                    if hovering && store.draggingItem != nil && NSEvent.pressedMouseButtons == 0 {
-                        store.draggingItem = nil
-                    }
-                }
         } else {
             content()
         }
@@ -1241,7 +1346,7 @@ private struct EmptyUngroupedDropTarget: View {
                 )
         )
         .onDrop(
-            of: [.plainText, .fileURL],
+            of: [.gitBoardItem, .fileURL],
             delegate: UngroupedZoneDropDelegate(
                 store: store,
                 onDropURLs: { urls in store.handleDroppedURLs(urls, toGroup: nil) },
@@ -1258,9 +1363,12 @@ private struct RepoBoardRow: View {
     let status: RepoStatus
     let groupTag: String?
     let isSelected: Bool
+    let isBatchSelected: Bool
     let isWorktreesExpanded: Bool
     let groups: [RepoGroup]
+    let terminalName: String
     let onSelect: () -> Void
+    let onToggleBatchSelection: (() -> Void)?
     let onDoubleClick: () -> Void
     let onOpenInspector: () -> Void
     let onToggleWorktrees: () -> Void
@@ -1272,26 +1380,42 @@ private struct RepoBoardRow: View {
     let onCopyBranch: () -> Void
     let onCopyPath: () -> Void
     let onMoveToGroup: (UUID?) -> Void
+    let onSetIconOverride: (RepoProjectKind?) -> Void
     let onRename: () -> Void
     let onRemove: () -> Void
 
     @State private var isHovered = false
+    @State private var isIconHovered = false
     @State private var branchCopied = false
+    private let localStatusWidth: CGFloat = 118
+    private let remoteStatusWidth: CGFloat = 50
+    private let branchWidth: CGFloat = 170
+
+    private var resolvedKind: RepoProjectKind {
+        repo.iconOverride ?? status.detectedKind
+    }
 
     private var canExpandWorktrees: Bool {
         !status.isMissing && !status.isNotGitRepo && status.worktreeCount > 0
     }
 
+    private var iconState: (label: String, symbol: String, tint: Color) {
+        if status.hasAnyConflict { return ("有冲突", "exclamationmark", StudioPalette.critical) }
+        if status.isUnreadable { return ("有目录失联或无法读取", "xmark", StudioPalette.critical) }
+        if status.isFetching { return ("正在获取远端", "arrow.down", StudioPalette.accent) }
+        if status.isRefreshing || status.isPendingInitialScan {
+            return ("正在检查", "clock", StudioPalette.textSecondary)
+        }
+        if status.isStale { return ("状态已过期", "clock", StudioPalette.warning) }
+        if status.hasAnyLocalChanges { return ("有本地改动", "pencil", StudioPalette.warning) }
+        if status.hasAnyRemoteDelta { return ("有远端差异", "arrow.up.arrow.down", StudioPalette.accent) }
+        return ("干净", "checkmark", StudioPalette.textSecondary)
+    }
+
     private var severityAccent: Color? {
-        if status.hasAnyConflict || status.isMissing || status.isNotGitRepo || status.isUnreadable {
-            return StudioPalette.critical
-        }
-        if status.hasAnyLocalChanges || status.isStale {
-            return StudioPalette.warning
-        }
-        if status.hasAnyRemoteDelta {
-            return StudioPalette.accent
-        }
+        if status.hasAnyConflict || status.isUnreadable { return StudioPalette.critical }
+        if status.hasAnyLocalChanges || status.isStale { return StudioPalette.warning }
+        if status.hasAnyRemoteDelta { return StudioPalette.accent }
         return nil
     }
 
@@ -1300,19 +1424,29 @@ private struct RepoBoardRow: View {
     }
 
     private var rowBgColor: Color {
-        if isSelected { return StudioPalette.surfaceSelected }
+        if isSelected || isBatchSelected { return StudioPalette.surfaceSelected }
         if isHovered { return StudioPalette.surfaceHover }
         return StudioPalette.surface
     }
 
     var body: some View {
-        HStack(spacing: 12) {
-            leftIconBlock
-            middleIdentityBlock
-            rightAlignedZones
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 12) {
+                leftIconBlock
+                repoTitleBlock
+                branchZone
+            }
+            HStack(spacing: 8) {
+                metadataSubline
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                quickActionsDock
+                statusColumns
+            }
+            .frame(height: 32)
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(rowBgColor)
         .overlay(alignment: .leading) {
             if let accent = severityAccent {
@@ -1322,13 +1456,12 @@ private struct RepoBoardRow: View {
             }
         }
         .contentShape(Rectangle())
+        .gesture(TapGesture().modifiers(.command).onEnded { (onToggleBatchSelection ?? onSelect)() })
         .onTapGesture(count: 2) {
             onSelect()
             onDoubleClick()
         }
-        .onTapGesture(count: 1) {
-            onSelect()
-        }
+        .onTapGesture(count: 1, perform: onSelect)
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.14)) { isHovered = hovering }
         }
@@ -1350,181 +1483,149 @@ private struct RepoBoardRow: View {
             .disabled(!canExpandWorktrees)
             .help(isWorktreesExpanded ? "收起工作树" : "展开查看所有工作树")
 
-            // Architectural Tinted Cobalt Squircle (calm, crisp, zero glossy rainbow noise)
-            ZStack(alignment: .bottomTrailing) {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(status.isMissing || status.isNotGitRepo ? StudioPalette.criticalTint : StudioPalette.accentTint)
-                    .frame(width: 32, height: 32)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .stroke(status.isMissing || status.isNotGitRepo ? StudioPalette.critical.opacity(0.25) : StudioPalette.accentBorder, lineWidth: 1)
-                    )
-                    .overlay {
-                        if status.isRefreshing || status.isFetching {
-                            ProgressView().controlSize(.small).scaleEffect(0.65)
-                        } else {
-                            Image(systemName: status.isMissing || status.isNotGitRepo ? "exclamationmark.triangle.fill" : "chevron.left.forwardslash.chevron.right")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(status.isMissing || status.isNotGitRepo ? StudioPalette.critical : StudioPalette.accent)
+            // Project-aware interactive icon (auto-detected stack + one-click Inspector toggle)
+            Button(action: onOpenInspector) {
+                ZStack(alignment: .bottomTrailing) {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(status.isMissing || status.isNotGitRepo ? StudioPalette.criticalTint : StudioPalette.accentTint)
+                        .frame(width: 32, height: 32)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(
+                                    status.isMissing || status.isNotGitRepo
+                                        ? StudioPalette.critical.opacity(0.28)
+                                        : (isIconHovered ? StudioPalette.accent : StudioPalette.accentBorder),
+                                    lineWidth: isIconHovered ? 1.3 : 1
+                                )
+                        )
+                        .overlay {
+                            Image(systemName: resolvedKind.symbolName)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(StudioPalette.accent)
                         }
-                    }
 
-                if let accent = severityAccent {
-                    Circle()
-                        .fill(accent)
-                        .frame(width: 8.5, height: 8.5)
-                        .overlay(Circle().stroke(rowBgColor, lineWidth: 1.5))
-                        .offset(x: 2, y: 2)
+                    Image(systemName: iconState.symbol)
+                        .font(.system(size: 7, weight: .bold))
+                        .foregroundStyle(iconState.tint)
+                        .frame(width: 14, height: 14)
+                        .background(Circle().fill(rowBgColor))
+                        .overlay(Circle().strokeBorder(iconState.tint.opacity(0.55), lineWidth: 1))
+                        .offset(x: 3, y: 3)
                 }
             }
+            .buttonStyle(.plain)
+            .onHover { hovering in
+                withAnimation(.easeOut(duration: 0.12)) { isIconHovered = hovering }
+            }
+            .help("\(resolvedKind.displayName) · \(iconState.label) · 点击查看详情")
+            .accessibilityLabel("\(resolvedKind.displayName)，\(iconState.label)，点击查看详情")
         }
     }
 
-    private var middleIdentityBlock: some View {
-        ZStack(alignment: .trailing) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(repo.name)
-                        .font(.system(size: 13.5, weight: status.needsAttention ? .semibold : .medium))
-                        .foregroundStyle(status.isMissing ? StudioPalette.textMuted : StudioPalette.textPrimary)
-                        .lineLimit(1)
-
-                    if let groupTag {
-                        Text(groupTag)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(StudioPalette.textMuted)
-                            .lineLimit(1)
-                    }
-
-                    // Quiet interactive worktree link (no loud red capsule competing with right status zone!)
-                    if status.worktreeCount > 1 {
-                        Button(action: onToggleWorktrees) {
-                            HStack(alignment: .center, spacing: 3) {
-                                Image(systemName: "square.stack")
-                                    .font(.system(size: 10, weight: .medium))
-                                Text("\(status.worktreeCount) 工作树")
-                                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                            }
-                            .foregroundStyle(status.hasOtherWorktreeAnomalies ? StudioPalette.textSecondary : StudioPalette.textMuted)
-                        }
-                        .buttonStyle(.plain)
-                        .help("共 \(status.worktreeCount) 个工作树，点击原地展开")
-                    }
-
-                    if status.isStale {
-                        Text("已过期")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(StudioPalette.warning)
-                            .help(status.staleReason ?? "上次扫描失败，当前保留旧结果")
-                    }
-                }
-
-                metadataSubline
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            if isHovered {
-                hoverQuickActionsDock
-            }
+    private var repoTitleBlock: some View {
+    HStack(alignment: .firstTextBaseline, spacing: 8) {
+        if isBatchSelected {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(StudioPalette.accent)
+                .accessibilityLabel("已选")
         }
+
+        Text(repo.name)
+            .font(.system(size: 13.5, weight: status.needsAttention ? .semibold : .medium))
+            .foregroundStyle(status.isMissing ? StudioPalette.textMuted : StudioPalette.textPrimary)
+            .lineLimit(1)
+
+        if let groupTag {
+            Text(groupTag)
+                .font(.system(size: 11.5))
+                .foregroundStyle(StudioPalette.textMuted)
+                .lineLimit(1)
+        }
+
+        // Quiet interactive worktree link (no loud red capsule competing with right status zone!)
+        if status.worktreeCount > 1 {
+            Button(action: onToggleWorktrees) {
+                HStack(alignment: .center, spacing: 3) {
+                    Image(systemName: "square.stack")
+                        .font(.system(size: 10, weight: .medium))
+                    Text("\(status.worktreeCount) 工作树")
+                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                }
+                .foregroundStyle(status.hasOtherWorktreeAnomalies ? StudioPalette.textSecondary : StudioPalette.textMuted)
+            }
+            .buttonStyle(.plain)
+            .help("共 \(status.worktreeCount) 个工作树，点击原地展开")
+        }
+
+        if status.isStale {
+            Text("已过期")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(StudioPalette.warning)
+                .help(status.staleReason ?? "上次扫描失败，当前保留旧结果")
+        }
+    }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var metadataSubline: some View {
-        HStack(spacing: 6) {
-            if isHovered || status.isMissing || status.isNotGitRepo {
-                Text(PathDisplay.shortened(repo.path))
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(status.isMissing ? StudioPalette.critical : StudioPalette.textSecondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            } else if !status.mainWorktree.lastCommitSubject.isEmpty {
-                Text(status.mainWorktree.lastCommitSubject)
-                    .lineLimit(1)
-                if !status.mainWorktree.lastCommitRelativeTime.isEmpty {
-                    Text("·")
-                    Text(status.mainWorktree.lastCommitRelativeTime)
-                        .fixedSize()
-                }
-            } else {
-                Text(PathDisplay.shortened(repo.path))
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-
-            Text("·")
-            Text("检查 \(shortTime(status.lastCheckedAt))")
-                .font(.system(size: 11.5).monospacedDigit())
-                .fixedSize()
-            Text("·")
-            Text(status.lastFetchAt.map { "获取 \(shortTime($0))" } ?? "未获取")
-                .font(.system(size: 11.5).monospacedDigit())
-                .fixedSize()
-        }
-        .font(.system(size: 11.5))
-        .foregroundStyle(StudioPalette.textMuted)
+        let main = status.mainWorktree
+        let subject = status.isMissing || status.isNotGitRepo || main.lastCommitSubject.isEmpty
+            ? PathDisplay.shortened(repo.path) : main.lastCommitSubject
+        let age = main.lastCommitRelativeTime.isEmpty || status.isMissing || status.isNotGitRepo
+            ? nil : main.lastCommitRelativeTime
+        let metadata = [
+            subject,
+            age,
+            "检查 \(shortTime(status.lastCheckedAt))",
+            status.lastFetchAt.map { "获取 \(shortTime($0))" } ?? "未获取"
+        ].compactMap { $0 }.joined(separator: " · ")
+        return Text(metadata)
+            .font(.system(size: 11.5))
+            .foregroundStyle(StudioPalette.textMuted)
+            .lineLimit(1)
+            .help(metadata)
     }
 
-    private var hoverQuickActionsDock: some View {
+    private var quickActionsDock: some View {
         HStack(spacing: 4) {
             microButton("arrow.clockwise", help: "刷新本地状态", action: onRefreshLocal)
-            if !status.isMissing && !status.isNotGitRepo {
-                microButton("arrow.down.to.line", help: "获取远端引用 (git fetch)", action: onFetch)
-            }
+                .disabled(status.isRefreshing)
+            microButton("arrow.down.to.line", help: "获取远端引用 (git fetch)", action: onFetch)
+                .disabled(status.isMissing || status.isNotGitRepo || status.isFetching)
             microButton("sidebar.right", help: "查看右侧详情 (空格)", action: onOpenInspector)
-            if !status.isMissing {
-                microButton("terminal", help: "在终端中打开", action: onOpenTerminal)
-                microButton("folder", help: "在 Finder 中显示", action: onOpenFinder)
-            }
+            microButton("terminal", help: "在 \(terminalName) 中打开", action: onOpenTerminal)
+                .disabled(status.isMissing)
+            microButton("folder", help: "在 Finder 中显示", action: onOpenFinder)
+                .disabled(status.isMissing)
         }
-        .padding(.leading, 22)
-        .padding(.vertical, 2)
-        .background(
-            LinearGradient(
-                stops: [
-                    .init(color: rowBgColor.opacity(0), location: 0),
-                    .init(color: rowBgColor.opacity(0.96), location: 0.24),
-                    .init(color: rowBgColor, location: 1)
-                ],
-                startPoint: .leading,
-                endPoint: .trailing
-            )
-        )
-        .transition(.opacity)
+        .fixedSize(horizontal: true, vertical: false)
     }
 
-    // 3 Vertically-Aligned Architectural Zones (Local Status | Remote Sync | Branch + Launch)
-    private var rightAlignedZones: some View {
-        HStack(spacing: 12) {
-            // Zone 1: Local Status (clean typographic tokens + subtle tinted highlight only on real alerts)
-            localStatusZone
-                .frame(minWidth: 165, alignment: .trailing)
-
-            // Zone 2: Remote Sync (fixed right-aligned vertical rail!)
-            remoteSyncZone
-                .frame(width: 66, alignment: .trailing)
-
-            // Zone 3: Interactive Branch Control + Sourcetree Launch
-            HStack(spacing: 6) {
-                branchPillButton
-                    .frame(width: 268, alignment: .trailing)
-
-                Button(action: onOpenSourceTree) {
-                    Image(systemName: "arrow.up.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(isHovered ? StudioPalette.accent : StudioPalette.textMuted)
-                        .frame(width: 24, height: 24)
-                        .background(isHovered ? StudioPalette.accentTint : Color.clear)
-                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .disabled(status.isMissing)
-                .help("在 Sourcetree 中打开（也可双击整行）")
-                .accessibilityLabel("在 Sourcetree 中打开 \(repo.name)")
-            }
+    private var statusColumns: some View {
+        HStack(spacing: 7) {
+            localStatusZone.frame(width: localStatusWidth, alignment: .trailing)
+            remoteSyncZone.frame(width: remoteStatusWidth, alignment: .trailing)
         }
-        .layoutPriority(1)
+    }
+
+    private var branchZone: some View {
+        HStack(spacing: 6) {
+            branchPillButton.frame(width: branchWidth, alignment: .trailing)
+
+            Button(action: onOpenSourceTree) {
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(isHovered ? StudioPalette.accent : StudioPalette.textMuted)
+                    .frame(width: 24, height: 24)
+                    .background(isHovered ? StudioPalette.accentTint : Color.clear)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .disabled(status.isMissing)
+            .help("在 Sourcetree 中打开（也可双击整行）")
+            .accessibilityLabel("在 Sourcetree 中打开 \(repo.name)")
+        }
     }
 
     @ViewBuilder
@@ -1533,6 +1634,10 @@ private struct RepoBoardRow: View {
             semanticTag("目录失联", icon: "exclamationmark.triangle.fill", fg: StudioPalette.critical, bg: StudioPalette.criticalTint)
         } else if status.isNotGitRepo || (status.scanError != nil && status.lastCheckedAt == nil) {
             semanticTag("扫描失败", icon: "exclamationmark.octagon.fill", fg: StudioPalette.critical, bg: StudioPalette.criticalTint)
+        } else if status.isPendingInitialScan {
+            Text("待检查")
+                .font(.system(size: 12))
+                .foregroundStyle(StudioPalette.textMuted)
         } else {
             let main = status.mainWorktree
             let hasOtherConflict = status.otherWorktreeConflictCount > 0
@@ -1544,31 +1649,47 @@ private struct RepoBoardRow: View {
                     .font(.system(size: 12))
                     .foregroundStyle(StudioPalette.textMuted)
             } else {
-                HStack(spacing: 8) {
-                    if main.conflictCount > 0 {
-                        semanticTag("冲突 \(main.conflictCount)", icon: "exclamationmark.octagon.fill", fg: StudioPalette.critical, bg: StudioPalette.criticalTint)
+                VStack(alignment: .trailing, spacing: 3) {
+                    if main.conflictCount > 0 || hasOtherConflict || hasOtherLost {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 6) {
+                                if main.conflictCount > 0 || hasOtherConflict {
+                                    localWarning("冲突 \(main.conflictCount + status.otherWorktreeConflictCount)", icon: "exclamationmark.octagon")
+                                        .help("主工作树冲突 \(main.conflictCount) · 其他工作树冲突 \(status.otherWorktreeConflictCount)")
+                                }
+                                if hasOtherLost {
+                                    localWarning("工作树失联 \(status.otherWorktreeUnreadableCount)", icon: "exclamationmark.triangle")
+                                        .help("\(status.otherWorktreeUnreadableCount) 个其他工作树无法读取")
+                                }
+                            }
+                            localWarning("工作树异常", icon: "exclamationmark.triangle")
+                                .help("冲突 \(main.conflictCount + status.otherWorktreeConflictCount) · 其他工作树失联 \(status.otherWorktreeUnreadableCount)")
+                        }
                     }
-                    if main.stagedCount > 0 {
-                        plainStatusToken("已暂存 \(main.stagedCount)", color: StudioPalette.warning)
-                    }
-                    if main.unstagedCount > 0 {
-                        plainStatusToken("未暂存 \(main.unstagedCount)", color: StudioPalette.warning)
-                    }
-                    if main.untrackedCount > 0 {
-                        plainStatusToken("未跟踪 \(main.untrackedCount)", color: StudioPalette.textSecondary)
-                    }
-                    if hasOtherConflict {
-                        semanticTag("他树冲突 \(status.otherWorktreeConflictCount)", icon: "exclamationmark.octagon.fill", fg: StudioPalette.critical, bg: StudioPalette.criticalTint)
-                    }
-                    if hasOtherLost {
-                        semanticTag("他树失联 \(status.otherWorktreeUnreadableCount)", icon: "exclamationmark.triangle.fill", fg: StudioPalette.critical, bg: StudioPalette.criticalTint)
-                    }
-                    if hasOtherDirty {
-                        plainStatusToken("他树改动 \(status.otherWorktreeChangedCount)", color: StudioPalette.warning)
+                    let localSummary = [
+                        main.stagedCount > 0 ? "已暂存 \(main.stagedCount)" : nil,
+                        main.unstagedCount > 0 ? "未暂存 \(main.unstagedCount)" : nil,
+                        main.untrackedCount > 0 ? "未跟踪 \(main.untrackedCount)" : nil,
+                        hasOtherDirty ? "附属改动 \(status.otherWorktreeChangedCount)" : nil
+                    ].compactMap { $0 }.joined(separator: " · ")
+                    if !localSummary.isEmpty {
+                        ViewThatFits(in: .horizontal) {
+                            plainStatusToken(localSummary, color: StudioPalette.textSecondary)
+                                .fixedSize()
+                            plainStatusToken("有本地改动", color: StudioPalette.textSecondary)
+                        }
+                        .help(localSummary)
                     }
                 }
             }
         }
+    }
+
+    private func localWarning(_ text: String, icon: String) -> some View {
+        Label(text, systemImage: icon)
+            .font(.system(size: 11, weight: .semibold).monospacedDigit())
+            .foregroundStyle(StudioPalette.critical)
+            .fixedSize()
     }
 
     @ViewBuilder
@@ -1576,7 +1697,7 @@ private struct RepoBoardRow: View {
         switch status.mainRemoteState {
         case .inSync:
             if status.otherWorktreeRemoteDeltaCount > 0 {
-                Text("他树差异")
+                Text("附属差异")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(StudioPalette.accent)
             } else {
@@ -1694,7 +1815,7 @@ private struct RepoBoardRow: View {
         Button("刷新本地状态", action: onRefreshLocal)
         Button("获取远端引用", action: onFetch).disabled(status.isMissing || status.isNotGitRepo)
         Divider()
-        Button("在终端中打开", action: onOpenTerminal).disabled(status.isMissing)
+        Button("在 \(terminalName) 中打开", action: onOpenTerminal).disabled(status.isMissing)
         Button("在 Finder 中显示", action: onOpenFinder).disabled(status.isMissing)
         Button("复制分支名", action: onCopyBranch).disabled(status.isMissing || status.isNotGitRepo)
         Button("复制完整路径", action: onCopyPath)
@@ -1704,6 +1825,29 @@ private struct RepoBoardRow: View {
             if !groups.isEmpty { Divider() }
             ForEach(groups) { g in
                 Button(g.name) { onMoveToGroup(g.id) }
+            }
+        }
+        Menu("图标类型") {
+            Button {
+                onSetIconOverride(nil)
+            } label: {
+                if repo.iconOverride == nil {
+                    Label("自动识别（\(status.detectedKind.displayName)）", systemImage: "checkmark")
+                } else {
+                    Text("自动识别（\(status.detectedKind.displayName)）")
+                }
+            }
+            Divider()
+            ForEach(RepoProjectKind.allCases) { kind in
+                Button {
+                    onSetIconOverride(kind)
+                } label: {
+                    if repo.iconOverride == kind {
+                        Label(kind.displayName, systemImage: "checkmark")
+                    } else {
+                        Label(kind.displayName, systemImage: kind.symbolName)
+                    }
+                }
             }
         }
         Button("重命名显示名…", action: onRename)
@@ -1716,6 +1860,7 @@ private struct RepoBoardRow: View {
 private struct ShortcutsCheatSheetPopover: View {
     private let items: [(keys: String, label: String)] = [
         ("↑ / ↓", "上下切换选中仓库"),
+        ("⌘ + 点击", "多选顶层独立仓库"),
         ("空格", "显示 / 隐藏右侧详情面板"),
         ("→ / ←", "展开 / 收起当前仓库工作树"),
         ("回车 / 双击", "在 Sourcetree 中打开"),

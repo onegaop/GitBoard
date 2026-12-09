@@ -109,11 +109,15 @@ struct InspectorView: View {
     }
 
     private func repositoryHeader(_ repo: RepoEntry, status: RepoStatus) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let kind = repo.iconOverride ?? status.detectedKind
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 9) {
-                Image(systemName: "folder").font(.system(size: 19, weight: .regular))
-                    .foregroundStyle(.secondary)
-                    .padding(.top, 1)
+                Image(systemName: status.isMissing || status.isNotGitRepo ? "exclamationmark.triangle.fill" : kind.symbolName)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(status.isMissing || status.isNotGitRepo ? StudioPalette.critical : StudioPalette.accent)
+                    .frame(width: 28, height: 28)
+                    .background(status.isMissing || status.isNotGitRepo ? StudioPalette.criticalTint : StudioPalette.accentTint)
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(repo.name)
@@ -121,7 +125,8 @@ struct InspectorView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                         .accessibilityAddTraits(.isHeader)
-                    if let group = store.groupName(for: repo) { supporting(group) }
+                    let subtitle = [store.groupName(for: repo), kind.displayName].compactMap { $0 }.joined(separator: " · ")
+                    if !subtitle.isEmpty { supporting(subtitle) }
                 }
                 Spacer(minLength: 0)
                 Menu {
@@ -131,7 +136,7 @@ struct InspectorView: View {
                         .disabled(status.isFetching || status.isMissing || status.isNotGitRepo)
                     Divider()
                     Button("在 Sourcetree 中打开") { store.openInSourceTree(path: repo.path) }.disabled(status.isMissing)
-                    Button("在终端中打开") { store.openInTerminal(path: repo.path) }.disabled(status.isMissing)
+                    Button("在 \(store.activeTerminalDisplayName) 中打开") { store.openInTerminal(path: repo.path) }.disabled(status.isMissing)
                     Button("在 Finder 中显示") { store.openInFinder(path: repo.path) }.disabled(status.isMissing)
                 } label: {
                     Image(systemName: "ellipsis.circle").font(.system(size: 13))
@@ -174,24 +179,34 @@ struct InspectorView: View {
     private func otherTrees(repo: RepoEntry, status: RepoStatus) -> some View {
         let noteworthy = status.linkedWorktrees.filter(\.needsAttention)
         let quiet = status.linkedWorktrees.filter { !$0.needsAttention }
-        return VStack(alignment: .leading, spacing: 10) {
-            ForEach(noteworthy) { wt in
-                worktree(wt, repoPath: repo.path, fetched: status.lastFetchAt, stale: status.isStale)
-            }
-            if !quiet.isEmpty {
-                DisclosureGroup(isExpanded: $showCleanWorktrees) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        ForEach(quiet) { wt in worktree(wt, repoPath: repo.path, fetched: status.lastFetchAt, stale: status.isStale) }
+        return WorktreeRemovalList(repoPath: repo.path, worktrees: status.linkedWorktrees,
+                                   onRemoved: { Task { await store.refreshLocal(repo: repo, preserveOrder: true) } },
+                                   onError: { store.showBanner($0, isError: true) }) { removal in
+            VStack(alignment: .leading, spacing: 10) {
+                removal.toolbar
+                ForEach(noteworthy) { wt in
+                    worktree(wt, fetched: status.lastFetchAt, stale: status.isStale,
+                             removalControls: removal.row(wt))
+                }
+                if !quiet.isEmpty {
+                    DisclosureGroup(isExpanded: $showCleanWorktrees) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            ForEach(quiet) { wt in
+                                worktree(wt, fetched: status.lastFetchAt, stale: status.isStale,
+                                         removalControls: removal.row(wt))
+                            }
+                        }
+                        .padding(.top, 8)
+                    } label: {
+                        supporting(noteworthy.isEmpty ? "查看工作树" : "其余无已知异常（\(quiet.count)）")
                     }
-                    .padding(.top, 8)
-                } label: {
-                    supporting(noteworthy.isEmpty ? "查看工作树" : "其余无已知异常（\(quiet.count)）")
                 }
             }
         }
     }
 
-    private func worktree(_ wt: WorktreeStatus, repoPath: String, fetched: Date?, stale: Bool) -> some View {
+    private func worktree(_ wt: WorktreeStatus, fetched: Date?, stale: Bool,
+                          removalControls: AnyView? = nil) -> some View {
         let isUnusable = wt.isMissing || wt.isPrunable
         let dotColor: Color = (wt.hasConflict || isUnusable || wt.scanError != nil)
             ? StudioPalette.critical
@@ -207,6 +222,13 @@ struct InspectorView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 if wt.isDetached && !isUnusable { supporting("HEAD 分离") }
                 if wt.isLocked { supporting("已锁定") }
+                if !wt.isDetached && !isUnusable && !stale && wt.scanError == nil {
+                    if wt.upstream == nil {
+                        supporting("未设置上游")
+                    } else if wt.divergenceKnown && wt.ahead > 0 {
+                        supporting("有待推送提交")
+                    }
+                }
                 if !wt.lastCommitRelativeTime.isEmpty {
                     Text("· \(wt.lastCommitRelativeTime)")
                         .font(.system(size: 10.5).monospacedDigit())
@@ -216,15 +238,8 @@ struct InspectorView: View {
                 Spacer(minLength: 1)
                 Menu {
                     Button("在 Sourcetree 中打开") { store.openInSourceTree(path: wt.path) }.disabled(isUnusable)
-                    Button("在终端中打开") { store.openInTerminal(path: wt.path) }.disabled(isUnusable)
+                    Button("在 \(store.activeTerminalDisplayName) 中打开") { store.openInTerminal(path: wt.path) }.disabled(isUnusable)
                     Button("在 Finder 中显示") { store.openInFinder(path: wt.path) }.disabled(isUnusable)
-                    if isUnusable {
-                        Divider()
-                        Button("复制清理命令 (git worktree prune)") {
-                            let escaped = repoPath.replacingOccurrences(of: "'", with: "'\\''")
-                            store.copyText("git -C '\(escaped)' worktree prune", label: "工作树清理命令")
-                        }
-                    }
                 } label: { Image(systemName: "ellipsis").font(.system(size: 11)) }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
@@ -236,6 +251,9 @@ struct InspectorView: View {
                 else { expandedWorktreeFullPaths.insert(wt.path) }
             }
             worktreeFields(wt, fetched: fetched, stale: stale)
+            if let removalControls {
+                removalControls.font(.system(size: 11, weight: .medium))
+            }
         }
         .padding(.leading, 6)
     }

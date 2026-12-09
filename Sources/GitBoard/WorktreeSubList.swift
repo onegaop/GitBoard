@@ -34,19 +34,13 @@ struct WorktreeExpandedSection: View {
         !noteworthyLinked.isEmpty && cleanLinked.count >= 2
     }
 
-    private var visibleLinked: [WorktreeStatus] {
-        if shouldFoldClean && !showCleanLinked {
-            return noteworthyLinked
-        }
-        return sortedLinked
-    }
-
     var body: some View {
         VStack(spacing: 0) {
             // 1. Prominent Main Worktree row
             WorktreeCardSubRow(
                 wt: status.mainWorktree,
                 lastFetchAt: status.lastFetchAt,
+                terminalName: store.activeTerminalDisplayName,
                 isFirstLinked: false,
                 isLastLinked: false,
                 showTopBorder: false,
@@ -54,33 +48,27 @@ struct WorktreeExpandedSection: View {
                 onOpenFinder: { store.openInFinder(path: status.mainWorktree.path) },
                 onOpenTerminal: { store.openInTerminal(path: status.mainWorktree.path) },
                 onCopyBranch: { store.copyText(status.mainWorktree.branch, label: "分支名") },
-                onCopyPath: { store.copyText(status.mainWorktree.path, label: "主工作树路径") },
-                onCopyPruneCommand: { copyPruneCommand() }
+                onCopyPath: { store.copyText(status.mainWorktree.path, label: "主工作树路径") }
             )
 
             // 2. Other Worktrees section (separated clearly from Main Worktree)
             if !sortedLinked.isEmpty {
-                otherWorktreesDividerHeader
-
-                ForEach(Array(visibleLinked.enumerated()), id: \.element.id) { idx, wt in
-                    let isLast = idx == visibleLinked.count - 1 && !shouldFoldClean
-                    WorktreeCardSubRow(
-                        wt: wt,
-                        lastFetchAt: status.lastFetchAt,
-                        isFirstLinked: idx == 0,
-                        isLastLinked: isLast,
-                        showTopBorder: idx > 0,
-                        onOpenSourceTree: { store.openInSourceTree(path: wt.path) },
-                        onOpenFinder: { store.openInFinder(path: wt.path) },
-                        onOpenTerminal: { store.openInTerminal(path: wt.path) },
-                        onCopyBranch: { store.copyText(wt.branch, label: "分支名") },
-                        onCopyPath: { store.copyText(wt.path, label: "工作树路径") },
-                        onCopyPruneCommand: { copyPruneCommand() }
-                    )
-                }
-
-                if shouldFoldClean {
-                    cleanFoldToggleRow
+                WorktreeRemovalList(repoPath: repo.path, worktrees: sortedLinked,
+                                    onRemoved: { Task { await store.refreshLocal(repo: repo, preserveOrder: true) } },
+                                    onError: { store.showBanner($0, isError: true) }) { removal in
+                    VStack(spacing: 0) {
+                        otherWorktreesDividerHeader(removal: removal)
+                        if shouldFoldClean {
+                            linkedRows(noteworthyLinked, closesRail: false, removal: removal)
+                            cleanFoldToggleRow
+                            if showCleanLinked {
+                                linkedRows(cleanLinked, startsRail: false, removal: removal)
+                                    .transition(.identity)
+                            }
+                        } else {
+                            linkedRows(sortedLinked, removal: removal)
+                        }
+                    }
                 }
             }
         }
@@ -90,7 +78,31 @@ struct WorktreeExpandedSection: View {
         }
     }
 
-    private var otherWorktreesDividerHeader: some View {
+    private func linkedRows(
+        _ worktrees: [WorktreeStatus],
+        startsRail: Bool = true,
+        closesRail: Bool = true,
+        removal: WorktreeRemovalControls
+    ) -> some View {
+        ForEach(Array(worktrees.enumerated()), id: \.element.id) { idx, wt in
+            WorktreeCardSubRow(
+                wt: wt,
+                lastFetchAt: status.lastFetchAt,
+                terminalName: store.activeTerminalDisplayName,
+                isFirstLinked: startsRail && idx == 0,
+                isLastLinked: closesRail && idx == worktrees.count - 1,
+                showTopBorder: !startsRail || idx > 0,
+                removalControls: removal.row(wt),
+                onOpenSourceTree: { store.openInSourceTree(path: wt.path) },
+                onOpenFinder: { store.openInFinder(path: wt.path) },
+                onOpenTerminal: { store.openInTerminal(path: wt.path) },
+                onCopyBranch: { store.copyText(wt.branch, label: "分支名") },
+                onCopyPath: { store.copyText(wt.path, label: "工作树路径") }
+            )
+        }
+    }
+
+    private func otherWorktreesDividerHeader(removal: WorktreeRemovalControls) -> some View {
         let abnormalCount = noteworthyLinked.count
         return HStack(alignment: .firstTextBaseline, spacing: 6) {
             Spacer().frame(width: 36)
@@ -114,6 +126,7 @@ struct WorktreeExpandedSection: View {
             }
 
             Spacer()
+            removal.toolbar
         }
         .padding(.horizontal, 14)
         .padding(.top, 7)
@@ -126,9 +139,7 @@ struct WorktreeExpandedSection: View {
 
     private var cleanFoldToggleRow: some View {
         Button {
-            withAnimation(.easeOut(duration: 0.16)) {
-                showCleanLinked.toggle()
-            }
+            showCleanLinked.toggle()
         } label: {
             HStack(spacing: 8) {
                 Spacer().frame(width: 34)
@@ -157,7 +168,7 @@ struct WorktreeExpandedSection: View {
                     isCleanToggleHovered ? StudioPalette.surfaceHover : StudioPalette.surfaceSubRow
                     VStack(spacing: 0) {
                         Rectangle().fill(StudioPalette.border).frame(width: 1)
-                        Rectangle().fill(Color.clear).frame(width: 1)
+                        Rectangle().fill(showCleanLinked ? StudioPalette.border : Color.clear).frame(width: 1)
                     }
                     .padding(.leading, 62.5)
                 }
@@ -181,27 +192,23 @@ struct WorktreeExpandedSection: View {
         return 4
     }
 
-    private func copyPruneCommand() {
-        let escaped = repo.path.replacingOccurrences(of: "'", with: "'\\''")
-        let cmd = "git -C '\(escaped)' worktree prune"
-        store.copyText(cmd, label: "工作树清理命令")
-    }
 }
 
-// MARK: - Individual Worktree Sub-Row (Main Highlight + Linked Tree Rail + Zero-Jitter Hover Dock)
+// MARK: - Individual Worktree Sub-Row (Main Highlight + Linked Tree Rail + Persistent Action Rail)
 
 private struct WorktreeCardSubRow: View {
     let wt: WorktreeStatus
     let lastFetchAt: Date?
+    let terminalName: String
     let isFirstLinked: Bool
     let isLastLinked: Bool
     let showTopBorder: Bool
+    var removalControls: AnyView? = nil
     let onOpenSourceTree: () -> Void
     let onOpenFinder: () -> Void
     let onOpenTerminal: () -> Void
     let onCopyBranch: () -> Void
     let onCopyPath: () -> Void
-    let onCopyPruneCommand: () -> Void
 
     @State private var isHovered = false
     @State private var branchCopied = false
@@ -240,9 +247,31 @@ private struct WorktreeCardSubRow: View {
                     .padding(.trailing, 14)
             }
 
-            HStack(spacing: 12) {
-                leftAndMiddleContent
-                rightAlignedZones
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 12) {
+                    identityLine
+                    if let removalControls {
+                        removalControls
+                            .font(.system(size: 11, weight: .medium))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .frame(width: 190, alignment: .trailing)
+                    } else {
+                        Color.clear.frame(width: 190, height: 1)
+                            .accessibilityHidden(true)
+                    }
+                    worktreeBranchZone
+                }
+                HStack(spacing: 8) {
+                    pathAndCommit
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    actionsDock
+                    HStack(spacing: 7) {
+                        worktreeLocalZone.frame(width: 118, alignment: .trailing)
+                        worktreeRemoteZone.frame(width: 50, alignment: .trailing)
+                    }
+                }
+                .frame(height: 32)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, wt.isMain ? 8.5 : 6.5)
@@ -282,61 +311,38 @@ private struct WorktreeCardSubRow: View {
         }
     }
 
-    // MARK: - Left Anchor + Identity + Zero-Jitter Hover Dock
+    // MARK: - Left Anchor + Identity + Persistent Action Rail
 
-    private var leftAndMiddleContent: some View {
-        ZStack(alignment: .trailing) {
-            HStack(alignment: .center, spacing: 8) {
-                Spacer().frame(width: 34)
-
-                leadingAnchor
-
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(wt.isMain ? "主工作树" : wt.displayName)
-                        .font(.system(size: wt.isMain ? 12.5 : 12, weight: wt.isMain ? .semibold : (wt.needsAttention ? .semibold : .medium)))
-                        .foregroundStyle(
-                            isUnusable
-                                ? StudioPalette.textMuted
-                                : (wt.isMain || wt.needsAttention ? StudioPalette.textPrimary : StudioPalette.textSecondary)
-                        )
-                        .lineLimit(1)
-
-                    Button(action: onCopyPath) {
-                        Text(PathDisplay.shortened(wt.path))
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .foregroundStyle(StudioPalette.textMuted)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                    .buttonStyle(.plain)
-                    .help(pathTooltip)
-
-                    if !wt.lastCommitRelativeTime.isEmpty {
-                        Text("· \(wt.lastCommitRelativeTime)")
-                            .font(.system(size: 11).monospacedDigit())
-                            .foregroundStyle(StudioPalette.textMuted.opacity(0.85))
-                            .fixedSize()
-                            .help(wt.lastCommitSubject.isEmpty ? wt.lastCommitRelativeTime : "最近提交：\(wt.lastCommitSubject)")
-                    }
-
-                    if wt.isDetached && !isUnusable {
-                        microTag("HEAD 分离", fg: StudioPalette.textSecondary, bg: StudioPalette.surfaceHeader)
-                    }
-
-                    if wt.isLocked {
-                        microTag("已锁定", fg: StudioPalette.warning, bg: StudioPalette.warningTint)
-                    }
-                }
-                .layoutPriority(0)
-
-                Spacer(minLength: 8)
+    private var identityLine: some View {
+        HStack(alignment: .center, spacing: 8) {
+            Spacer().frame(width: 34)
+            leadingAnchor
+            Text(wt.isMain ? "主工作树" : wt.displayName)
+                .font(.system(size: 12, weight: wt.isMain || wt.needsAttention ? .semibold : .medium))
+                .foregroundStyle(isUnusable ? StudioPalette.textMuted : (wt.isMain || wt.needsAttention ? StudioPalette.textPrimary : StudioPalette.textSecondary))
+                .lineLimit(1)
+                .help(wt.isMain ? "主工作树" : wt.displayName)
+            if wt.isDetached && !isUnusable {
+                microTag("HEAD 分离", fg: StudioPalette.textSecondary, bg: StudioPalette.surfaceHeader)
             }
-
-            if isHovered {
-                hoverActionsDock
+            if wt.isLocked {
+                microTag("已锁定", fg: StudioPalette.warning, bg: StudioPalette.warningTint)
             }
+            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var pathAndCommit: some View {
+        let age = wt.lastCommitRelativeTime.isEmpty ? "" : " · \(wt.lastCommitRelativeTime)"
+        return Text(PathDisplay.shortened(wt.path) + age)
+            .font(.system(size: 12))
+            .foregroundStyle(StudioPalette.textMuted)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onCopyPath)
+            .help(pathTooltip)
+            .padding(.leading, 64)
     }
 
     @ViewBuilder
@@ -374,30 +380,17 @@ private struct WorktreeCardSubRow: View {
         return "最近提交：\(wt.lastCommitSubject)\n点击复制完整路径：\(wt.path)"
     }
 
-    private var hoverActionsDock: some View {
+    private var actionsDock: some View {
         HStack(spacing: 4) {
             if !isUnusable {
                 microIconButton("arrow.up.right.square", help: "在 Sourcetree 中打开该工作树", action: onOpenSourceTree)
-                microIconButton("terminal", help: "在终端中打开该工作树", action: onOpenTerminal)
+                microIconButton("terminal", help: "在 \(terminalName) 中打开该工作树", action: onOpenTerminal)
                 microIconButton("folder", help: "在 Finder 中显示该工作树", action: onOpenFinder)
-            } else {
-                microIconButton("terminal.fill", help: "复制清理命令 (git worktree prune)", action: onCopyPruneCommand)
             }
             microIconButton("doc.on.doc", help: "复制工作树完整路径", action: onCopyPath)
         }
-        .padding(.leading, 20)
-        .padding(.vertical, 1)
-        .background(
-            LinearGradient(
-                stops: [
-                    .init(color: rowBg.opacity(0), location: 0),
-                    .init(color: rowBg.opacity(0.96), location: 0.25),
-                    .init(color: rowBg, location: 1)
-                ],
-                startPoint: .leading,
-                endPoint: .trailing
-            )
-        )
+        .fixedSize(horizontal: true, vertical: false)
+        .frame(width: 100, alignment: .trailing)
     }
 
     private func microIconButton(_ systemName: String, help: String, action: @escaping () -> Void) -> some View {
@@ -411,42 +404,33 @@ private struct WorktreeCardSubRow: View {
                 .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(help)
         .help(help)
     }
 
-    // MARK: - Right 3-Zone Alignment (Exact Pixel Match with RepoBoardRow)
+    private var worktreeBranchZone: some View {
+        HStack(spacing: 6) {
+            branchPillButton
+                .frame(width: 170, alignment: .trailing)
 
-    private var rightAlignedZones: some View {
-        HStack(spacing: 12) {
-            worktreeLocalZone
-                .frame(minWidth: 165, alignment: .trailing)
-
-            worktreeRemoteZone
-                .frame(width: 66, alignment: .trailing)
-
-            HStack(spacing: 6) {
-                branchPillButton
-                    .frame(width: 268, alignment: .trailing)
-
-                Button(action: onOpenSourceTree) {
-                    Image(systemName: "arrow.up.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(
-                            isUnusable
-                                ? StudioPalette.textMuted.opacity(0.3)
-                                : (isHovered ? StudioPalette.accent : StudioPalette.textMuted)
-                        )
-                        .frame(width: 24, height: 24)
-                        .background(isHovered && !isUnusable ? StudioPalette.accentTint : Color.clear)
-                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .disabled(isUnusable)
-                .help(isUnusable ? "目录已失联，无法打开" : "在 Sourcetree 中打开该工作树（也可双击该行）")
-                .accessibilityLabel("在 Sourcetree 中打开 \(wt.displayName)")
+            Button(action: onOpenSourceTree) {
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(
+                        isUnusable
+                            ? StudioPalette.textMuted.opacity(0.3)
+                            : (isHovered ? StudioPalette.accent : StudioPalette.textMuted)
+                    )
+                    .frame(width: 24, height: 24)
+                    .background(isHovered && !isUnusable ? StudioPalette.accentTint : Color.clear)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
+            .buttonStyle(.plain)
+            .disabled(isUnusable)
+            .help(isUnusable ? "目录已失联，无法打开" : "在 Sourcetree 中打开该工作树（也可双击该行）")
+            .accessibilityLabel("在 Sourcetree 中打开 \(wt.displayName)")
         }
-        .layoutPriority(1)
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     private var branchPillButton: some View {
@@ -500,7 +484,7 @@ private struct WorktreeCardSubRow: View {
             .padding(.vertical, 2)
             .background(StudioPalette.criticalTint)
             .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-            .help("该工作树目录已不存在（Git 仍保留记录），可右键复制 git worktree prune 清理命令")
+            .help(wt.isMissing ? "未找到该目录，Git 中仍有工作树记录" : "Git 标记此工作树的记录可能失效，需另行核验")
         } else if let err = wt.scanError {
             HStack(spacing: 4) {
                 Image(systemName: "exclamationmark.octagon.fill")
@@ -544,14 +528,10 @@ private struct WorktreeCardSubRow: View {
     @ViewBuilder
     private var worktreeContextMenu: some View {
         Button("在 Sourcetree 中打开", action: onOpenSourceTree).disabled(isUnusable)
-        Button("在终端中打开", action: onOpenTerminal).disabled(isUnusable)
+        Button("在 \(terminalName) 中打开", action: onOpenTerminal).disabled(isUnusable)
         Button("在 Finder 中显示", action: onOpenFinder).disabled(isUnusable)
         Divider()
         Button("复制分支名", action: onCopyBranch)
         Button("复制完整路径", action: onCopyPath)
-        if isUnusable {
-            Divider()
-            Button("复制清理命令 (git worktree prune)", action: onCopyPruneCommand)
-        }
     }
 }

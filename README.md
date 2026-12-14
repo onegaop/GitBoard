@@ -14,7 +14,7 @@ GitBoard 把多个仓库和工作树放在同一个看板里。即使主工作�
 git clone https://github.com/onegaop/GitBoard.git
 cd GitBoard
 ./scripts/bundle.sh
-open "artifacts/GitBoard Rust.app"
+open "artifacts/GitBoard.app"
 ```
 
 脚本默认生成调试包，使用本机 ad hoc 签名。运行 `./scripts/bundle.sh release` 可生成优化包。应用运行时调用系统 Git，无需 Node.js 或 Electron。

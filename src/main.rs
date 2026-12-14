@@ -3,11 +3,12 @@ mod removal;
 mod snapshot;
 mod store;
 mod ui;
-use gpui::{prelude::*, *};
-use gpui_component::{
-    Root, Theme, ThemeMode,
+use gpui_kit::component::{
+    Theme, ThemeMode, VirtualListScrollHandle,
+    command::CommandState,
     input::{InputEvent, InputState},
 };
+use gpui_kit::{prelude::*, *};
 use notify::Watcher;
 use snapshot::{Snapshot, now};
 use std::{
@@ -27,6 +28,7 @@ enum Panel {
     #[default]
     Closed,
     Settings,
+    Palette,
     Details(Row),
     Group(Id),
     Edit(Id),
@@ -73,6 +75,7 @@ struct Workbench {
     again: HashSet<Id>,
     removing: bool,
     report: Option<Report>,
+    fetch_notice: Option<(String, bool)>,
     last_manual: Option<Report>,
     manual: bool,
     next: Instant,
@@ -93,7 +96,8 @@ struct Workbench {
     panel: Panel,
     notice: String,
     target: Option<(Id, i8)>,
-    scroll: ScrollHandle,
+    commands: Entity<CommandState>,
+    scroll: VirtualListScrollHandle,
     prior: Point<Pixels>,
     dark: bool,
 }
@@ -128,7 +132,7 @@ fn parallel(
 impl Workbench {
     fn new(board: Board, file: PathBuf, w: &mut Window, cx: &mut Cx) -> Self {
         let focus = cx.focus_handle();
-        focus.focus(w);
+        focus.focus(w, cx);
         let search = cx.new(|cx| InputState::new(w, cx).placeholder("搜索仓库、路径或分支    ⌘F"));
         let edit = cx.new(|cx| InputState::new(w, cx).placeholder("输入名称"));
         cx.subscribe_in(&search, w, |s: &mut Self, input, e, w, cx| match e {
@@ -137,7 +141,7 @@ impl Workbench {
                 cx.notify()
             }
             InputEvent::PressEnter { .. } => {
-                s.focus.focus(w);
+                s.focus.focus(w, cx);
                 s.navigate(1, false);
                 cx.notify()
             }
@@ -193,6 +197,7 @@ impl Workbench {
             again: Default::default(),
             data: Default::default(),
             report: None,
+            fetch_notice: None,
             last_manual: None,
             manual: false,
             next: Instant::now() + Duration::from_secs(900),
@@ -207,7 +212,8 @@ impl Workbench {
             panel: Panel::Closed,
             notice: String::new(),
             target: None,
-            scroll: ScrollHandle::new(),
+            commands: cx.new(|cx| CommandState::new(w, cx)),
+            scroll: VirtualListScrollHandle::new(),
             prior: Default::default(),
             dark: false,
         };
@@ -215,7 +221,9 @@ impl Workbench {
         s.refresh(s.board.ordered());
         cx.spawn(async move |this, cx| {
             loop {
-                Timer::after(Duration::from_millis(120)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(120))
+                    .await;
                 if this.update(cx, |s, cx| s.tick(cx)).is_err() {
                     break;
                 }
@@ -242,6 +250,7 @@ impl Workbench {
             Some(w),
             cx,
         );
+        ui::apply_theme(self.dark, cx);
         cx.notify()
     }
     fn save(&mut self) {
@@ -415,6 +424,12 @@ impl Workbench {
                                     .filter(|v| matches!(v.2, Phase::Skip | Phase::Unavailable))
                                     .count()
                             );
+                            if self.manual && !matches!(self.panel, Panel::Report) {
+                                self.fetch_notice = Some((
+                                    self.notice.clone(),
+                                    r.rows.iter().any(|v| matches!(v.2, Phase::Failure(_))),
+                                ));
+                            }
                             self.save();
                             self.refresh(ids);
                         }
@@ -649,7 +664,7 @@ impl Workbench {
         }
         self.panel = Panel::Closed;
         self.notice.clear();
-        self.focus.focus(w);
+        self.focus.focus(w, cx);
         self.save()
     }
 }
@@ -657,6 +672,7 @@ actions!(
     gitboard,
     [
         Quit,
+        ShowCommands,
         AddRepo,
         FindRepo,
         Refresh,
@@ -692,13 +708,14 @@ fn main() {
         }
         return;
     }
-    Application::new()
-        .with_assets(gpui_component_assets::Assets)
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
-            gpui_component::init(cx);
+            gpui_kit::init(cx);
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.bind_keys([
                 KeyBinding::new("cmd-q", Quit, None),
+                KeyBinding::new("cmd-k", ShowCommands, None),
                 KeyBinding::new("cmd-o", AddRepo, None),
                 KeyBinding::new("cmd-r", Refresh, None),
                 KeyBinding::new("cmd-f", FindRepo, None),
@@ -706,14 +723,17 @@ fn main() {
             ]);
             cx.set_menus(vec![
                 Menu {
+                    disabled: false,
                     name: "GitBoard".into(),
                     items: vec![
+                        MenuItem::action("命令面板…", ShowCommands),
                         MenuItem::action("设置…", Preferences),
                         MenuItem::separator(),
                         MenuItem::action("退出 GitBoard", Quit),
                     ],
                 },
                 Menu {
+                    disabled: false,
                     name: "仓库".into(),
                     items: vec![
                         MenuItem::action("添加本地仓库…", AddRepo),
@@ -724,7 +744,7 @@ fn main() {
                     ],
                 },
             ]);
-            cx.on_window_closed(|cx| {
+            cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit()
                 }
@@ -733,7 +753,9 @@ fn main() {
             let external = std::env::args().any(|arg| arg == "--external");
             let display_id = if external {
                 let Some(screen) = cx.displays().into_iter().find(|d| {
-                    let id = u32::from(d.id());
+                    let Ok(id) = u32::try_from(u64::from(d.id())) else {
+                        return false;
+                    };
                     // SAFETY: The active display ID comes from CoreGraphics via GPUI.
                     unsafe { CGDisplayIsBuiltin(id) == 0 && CGDisplayIsInMirrorSet(id) == 0 }
                 }) else {
@@ -746,33 +768,33 @@ fn main() {
                 None
             };
             let bounds = Bounds::centered(display_id, size(px(1230.), px(790.)), cx);
-            cx.open_window(
-                WindowOptions {
-                    display_id,
-                    focus: !external,
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(900.), px(520.))),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("GitBoard".into()),
-                        ..Default::default()
-                    }),
+            let options = WindowOptions {
+                display_id,
+                focus: !external,
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(900.), px(520.))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("GitBoard".into()),
                     ..Default::default()
-                },
-                move |w, cx| {
+                }),
+                ..Default::default()
+            };
+            match board {
+                Ok(board) => gpui_kit::open_window(options, cx, move |w, cx| {
                     if external && w.display(cx).map(|d| d.id()) != display_id {
                         eprintln!("窗口未匹配指定扩展屏");
                         cx.quit();
                     } else if external {
                         println!("已匹配独立扩展屏")
                     }
-                    let content: AnyView = match board {
-                        Ok(board) => cx.new(|cx| Workbench::new(board, file, w, cx)).into(),
-                        Err(e) => cx.new(|_| Failure(e)).into(),
-                    };
-                    cx.new(|cx| Root::new(content, w, cx))
-                },
-            )
-            .unwrap();
+                    cx.new(|cx| Workbench::new(board, file, w, cx))
+                })
+                .detach_and_log_err(cx),
+                Err(error) => {
+                    gpui_kit::open_window(options, cx, move |_, cx| cx.new(|_| Failure(error)))
+                        .detach_and_log_err(cx)
+                }
+            }
             if !external {
                 cx.activate(true);
             }

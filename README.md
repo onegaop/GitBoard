@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/mark.png" width="104" alt="GitBoard"></p>
 <h1 align="center">GitBoard</h1>
-<p align="center">A native macOS dashboard for Git repositories and worktrees, built with Rust and GPUI.</p>
+<p align="center">A native macOS dashboard for Git repositories and worktrees, built with Rust and GPUI Kit.</p>
 
 GitBoard 把多个仓库和工作树放在同一个看板里。即使主工作树是干净的，也能看见其他工作树里的冲突、未提交改动和上游差异。双击某一行，即可在常用 Git 客户端中打开对应目录。
 
@@ -8,7 +8,7 @@ GitBoard 把多个仓库和工作树放在同一个看板里。即使主工作�
 
 ## 在 Mac 上运行
 
-已在 Apple Silicon Mac 上验证。需要 Xcode 命令行工具和 Rust 1.93。GPUI 在运行时编译着色器。
+已在 Apple Silicon Mac 上验证。需要 Xcode 命令行工具和 rustup。项目使用 [GPUI Kit 1.0](https://github.com/longbridge/gpui-kit)，通过 `rust-toolchain.toml` 指定 Rust 1.100.1。首次运行 Cargo 时，rustup 会按需下载对应工具链。
 
 ```sh
 git clone https://github.com/onegaop/GitBoard.git
@@ -22,6 +22,7 @@ open "artifacts/GitBoard.app"
 ## 使用看板
 
 - **整理仓库**　从 Finder 拖入目录或按 ⌘O 添加。设置里可导入 SourceTree 书签。拖动手柄排序，按 ⌘ 或 ⇧ 多选。拖到分组标题中间可移入该组，拖到边缘可调整前后顺序。排序时请先清除筛选并切回分组视图。
+- **快速操作**　用 ⌘K 搜索命令，或右键点击仓库和工作树，复制路径、打开目录或刷新状态。远端获取仍需确认。
 - **定位改动**　搜索仓库、别名、路径、分组或分支。展开工作树查看暂存、未暂存、未跟踪和冲突数量。在详情中查看本地分支、远端跟踪分支和最近提交。
 - **打开目录**　可选 SourceTree、Fork、Tower、GitHub Desktop、Finder 或终端。支持自定义终端应用。
 - **复制给 AI**　仓库和分组旁的机器人按钮可将工作树概况复制到剪贴板。内容包含本地路径和分支名，分享前请核对。
@@ -29,6 +30,7 @@ open "artifacts/GitBoard.app"
 
 | 快捷键 | 操作 |
 | --- | --- |
+| ⌘K / ⌘, | 打开命令面板 / 设置 |
 | ⌘F / Esc | 搜索 / 关闭浮层或清除筛选 |
 | ↑ ↓ / ← → | 选择 / 收展工作树 |
 | 空格、回车或 ⌥⌘I | 切换详情 |

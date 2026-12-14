@@ -1,6 +1,6 @@
 # GitBoard Rust 影响范围与回归清单
 
-对照 [SwiftUI 版](https://github.com/onegaop/GitBoard/tree/cfab613042cdc9a487f16ca8bc4952926619bf51) 与 [Electron 版](https://github.com/onegaop/GitBoard-Electron/tree/bfbef21c6254c17b43d4d19d5184629d2b4679ba) 的桌面功能。旧版浏览器 A/B 设计预览已移除。请使用临时仓库验证删除和远端操作。
+对照 [SwiftUI 版](https://github.com/onegaop/GitBoard/tree/cfab613042cdc9a487f16ca8bc4952926619bf51) 与 已停止维护的 Electron 版（`bfbef21`） 的桌面功能。旧版浏览器 A/B 设计预览已移除。请使用临时仓库验证删除和远端操作。
 
 | 优先级与场景 | 操作及预期 | 证据与待验项 |
 |---|---|---|

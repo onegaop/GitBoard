@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+<title>GitBoard · Branch</title>
+<defs>
+<linearGradient id="tile" x2=".25" y2="1"><stop stop-color="#ff996b"/><stop offset="1" stop-color="#ff520e"/></linearGradient>
+<linearGradient id="ink" x2=".15" y2="1"><stop stop-color="#161519"/><stop offset=".55" stop-color="#271917"/><stop offset="1" stop-color="#53200e"/></linearGradient>
+<linearGradient id="edge" x2=".6" y2="1"><stop stop-color="#ffe2bf"/><stop offset=".52" stop-color="#ff7638"/><stop offset="1" stop-color="#ffc08b"/></linearGradient>
+<path id="branch" d="M-108 -89 Q-108 -132 -65 -132 Q-22 -132 -22 -89 V-11 Q22 -22 22 -75 V-89 Q22 -132 65 -132 Q108 -132 108 -89 V-72 Q108 43 -22 63 V89 Q-22 132 -65 132 Q-108 132 -108 89Z"/>
+</defs>
+<rect x="52" y="52" width="408" height="408" rx="98" fill="url(#tile)" stroke="url(#edge)" stroke-width="5"/>
+<g transform="translate(270 256) skewX(-10)">
+<use href="#branch" y="9" fill="#ac310d" opacity=".35"/>
+<use href="#branch" fill="url(#ink)" stroke="#532519" stroke-width="3"/>
+<g fill="#fff8e9"><rect x="-81" y="-100" width="32" height="37" rx="7"/><rect x="49" y="-100" width="32" height="37" rx="7"/></g>
+<circle cx="-65" cy="88" r="16" fill="#ff8245"/>
+</g></svg>

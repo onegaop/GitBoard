@@ -1,9 +1,6 @@
+/target/
+/artifacts/
 .DS_Store
-.build/
-.swiftpm/
-*.xcodeproj/
-*.xcworkspace/
-DerivedData/
-dist/
-*.dmg
+*.log
 *.app/
+*.dmg

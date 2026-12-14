@@ -1,92 +1,47 @@
-# GitBoard
+<p align="center"><img src="assets/mark.png" width="104" alt="GitBoard"></p>
+<h1 align="center">GitBoard</h1>
+<p align="center">A native macOS dashboard for Git repositories and worktrees, built with Rust and GPUI.</p>
 
-> 原生 macOS 多仓库 & 多工作树（Git Worktree）状态看板，**专为搭配 [Sourcetree](https://www.sourcetreeapp.com/) 使用而设计**。
->
-> A lightweight, native macOS (SwiftUI + AppKit) multi-repository & multi-worktree Git dashboard, **built to pair seamlessly with Sourcetree**.
+GitBoard 把多个仓库和工作树放在同一个看板里。即使主工作树是干净的，也能看见其他工作树里的冲突、未提交改动和上游差异。双击某一行，即可在常用 Git 客户端中打开对应目录。
 
----
+> **版本说明**　Rust 版在本仓库的 `main` 分支维护。历史发布 [v1.0.0](https://github.com/onegaop/GitBoard/releases/tag/v1.0.0) 是 SwiftUI 版。请按下方步骤从源码构建新版。
 
-## 为什么做 GitBoard？（搭配 Sourcetree 的最佳实践）
+## 在 Mac 上运行
 
-在同时维护十几个 Git 仓库、且大量使用 `git worktree`（例如多分支并行开发或 AI Agent 工作树）时，传统 Git 客户端的仓库列表很难一眼看清：
+已在 Apple Silicon Mac 上验证。需要 Xcode 命令行工具和 Rust 1.93。GPUI 在运行时编译着色器。
 
-- 哪个仓库有冲突、未暂存、未跟踪改动？
-- 主工作树干净，但**其他工作树**里是不是藏着未提交改动或失联目录？
-- 本地分支和远端上游的领先 / 落后状态有多新？
-
-**GitBoard 只做「总览与定位」，不做重型 Git 客户端；单仓的 diff、暂存、提交、合并交给 Sourcetree 完成：**
-
-- **一键直达 Sourcetree**：双击任意仓库行、单个工作树行，或点击行尾 `↗` 按钮，直接用 Sourcetree 打开对应仓库或工作树。
-- **一键导入 Sourcetree 分组**：支持从本机 Sourcetree 书签增量导入或覆盖同步已有分组与仓库，开箱即用。
-- **默认只读扫描**：日常查看状态只扫描本地，不会自动 Fetch。不执行 `checkout`、`pull`、`push`、`reset`。只有主动点击「获取远端」才执行 `git fetch`；附属工作树的删除只能逐条触发并确认。
-
----
-
-## 核心特性
-
-- **原生轻量**：纯 Swift + SwiftUI + AppKit 编译为 macOS 原生二进制，零 Electron、低内存、启动即扫。
-- **多工作树（Worktree）深度感知**：
-  - 仓库总览行直接聚合提示「他树冲突 / 他树失联 / 他树改动 / 他树差异」，不会因为主工作树干净而误报整仓干净。
-  - 点击展开后，**主工作树**以蓝色强调条和专属样式置顶区分，下方以树形引导线和状态色点清晰展示所有**其他工作树**。
-  - 支持直接用 Sourcetree / 终端 / Finder 打开任意单个工作树；多工作树场景可折叠其余条目。
-- **逐条管理附属工作树**：可删项显示红色「删除…」，其余显示保护原因。删除前重新核验，保留分支。确定目录已丢失的附属工作树也可逐条处理；游离 HEAD 还需要核实其历史提交已推送。无法区分目录丢失和存储失联时，不会删除。
-- **分组看板 & 自由拖拽排序**：
-  - 支持「按分组」与「按状态」双视图切换。
-  - 支持自由拖拽调整**分组顺序**、**组内仓库顺序**、**跨组移动**以及**拖出至顶层（未分组）**，并支持从 Finder 直接拖入本地目录添加仓库。顶层独立仓库可按住 `⌘` 多选后一起移动。
-- **诚实的状态表达**：
-  - 本地状态（冲突 / 已暂存 / 未暂存 / 未跟踪 / 干净）与远端差异（`↑ahead ↓behind` / 无上游 / 未获取 / 扫描失败 / 目录失联）分列展示。
-  - 单仓超时或扫描失败不阻塞整板，保留上次成功结果并标明过期原因。
-- **可折叠右侧详情面板（Inspector）**：
-  - 按 `空格` 快速呼出，清晰区分「主工作树」「其他工作树」「本地分支（区分已检出与未检出）」「远端跟踪分支」，支持路径展开与一键复制。
-- **完整键盘操作**：
-  - `↑ / ↓` 选择仓库 · `空格` 开关右侧详情 · `→ / ←` 展开/收起工作树 · `回车 / 双击` 在 Sourcetree 中打开 · `⌘F` 搜索（支持搜仓库名、分组、路径和全部分支） · `⌘R` 刷新本地 · `⌘⇧F` 获取当前仓库远端。
-- **自适应浅色 / 深色模式**：跟随系统外观，也支持在菜单栏手动切换。
-
----
-
-## 环境要求
-
-- macOS 14.0 (Sonoma) 或更高版本；v1.0.0 发布包为 Apple Silicon（arm64）
-- Swift 5.9+（Xcode 或 Xcode Command Line Tools）
-- 推荐搭配安装 [Sourcetree](https://www.sourcetreeapp.com/)（未安装时仍可使用看板查看状态、在终端 / Finder 中打开）
-
----
-
-## 下载
-
-[GitBoard v1.0.0](https://github.com/onegaop/GitBoard/releases/tag/v1.0.0) 提供 Apple Silicon 预编译 ZIP。该包使用 ad-hoc 签名，未做 Apple 公证；也可以按下方步骤从源码构建。
-
-## 本地构建与安装
-
-```bash
+```sh
 git clone https://github.com/onegaop/GitBoard.git
 cd GitBoard
-./scripts/bundle_app.sh
+./scripts/bundle.sh
+open "artifacts/GitBoard Rust.app"
 ```
 
-构建脚本会自动完成：
-1. 编译 Release 原生二进制（`swift build -c release`）
-2. 按 Apple HIG 规范生成 `AppIcon.icns`
-3. 打包并安装到 `/Applications/GitBoard.app`（ad-hoc 签名）
+脚本默认生成调试包，使用本机 ad hoc 签名。运行 `./scripts/bundle.sh release` 可生成优化包。应用运行时调用系统 Git，无需 Node.js 或 Electron。
 
-安装完成后直接从 Spotlight / Launchpad 启动 `GitBoard`，或命令行运行：
+## 使用看板
 
-```bash
-open -a GitBoard
-```
+- **整理仓库**　从 Finder 拖入目录或按 ⌘O 添加。设置里可导入 SourceTree 书签。拖动手柄排序，按 ⌘ 或 ⇧ 多选。拖到分组标题中间可移入该组，拖到边缘可调整前后顺序。排序时请先清除筛选并切回分组视图。
+- **定位改动**　搜索仓库、别名、路径、分组或分支。展开工作树查看暂存、未暂存、未跟踪和冲突数量。在详情中查看本地分支、远端跟踪分支和最近提交。
+- **打开目录**　可选 SourceTree、Fork、Tower、GitHub Desktop、Finder 或终端。支持自定义终端应用。
+- **复制给 AI**　仓库和分组旁的机器人按钮可将工作树概况复制到剪贴板。内容包含本地路径和分支名，分享前请核对。
+- **获取远端**　刷新本地只读取已有引用。可单独获取某个仓库、某个分组中可见的仓库或全部仓库。自动模式只在应用运行时每 15 分钟获取一次。获取不会合并分支。
 
----
+| 快捷键 | 操作 |
+| --- | --- |
+| ⌘F / Esc | 搜索 / 关闭浮层或清除筛选 |
+| ↑ ↓ / ← → | 选择 / 收展工作树 |
+| 空格、回车或 ⌥⌘I | 切换详情 |
+| ⌘C | 复制选中行的分支名 |
+| ⌘R / ⌘⇧F | 刷新本地 / 获取选中仓库的远端引用 |
 
-## 配置文件位置
+## 数据与工作树安全
 
-看板分组、排序与最近成功获取时间保存在本机（仓库列表不会随源码发布）：
+从看板移除仓库只改变布局。**删除附属工作树会移除磁盘目录及其中的 Git 忽略项。** 确认前请核对清单。应用会再次检查工作树，不删除本地分支。失联登记仅在能确认启动数据卷上的目录不存在时清理。已保留的游离或失联提交可通过 `git for-each-ref refs/gitboard/recovery/` 查看。
 
-```text
-~/Library/Application Support/GitBoard/board.json
-```
+首次使用建议先退出旧应用。若新配置尚不存在，GitBoard 会只读导入旧 SwiftUI 和 Electron 版的配置，包括已保存的自动获取偏好。首次修改后，布局与偏好独立保存在 `~/Library/Application Support/GitBoard Rust/board.json`。
 
----
+- `cargo run --locked --bin gitboard -- --check-import` 只检查配置并输出汇总，不打开窗口或操作仓库。
+- `cargo run --locked --bin gitboard -- --external` 只在独立扩展屏开窗，不请求前台焦点。
 
-## 开源协议
-
-[MIT License](./LICENSE)
+[功能与回归清单](docs/feature-parity.md) · [MIT 许可证](LICENSE)

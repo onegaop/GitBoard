@@ -214,94 +214,92 @@ impl Workbench {
         }
     }
     fn lines(&self) -> Vec<Line> {
-        let mut groups: Vec<(Id, String, Vec<Id>)> = vec![];
+        let mut out = vec![];
         if self.by_status {
+            let ordered = self.board.ordered();
             for (i, label) in FILTERS.iter().enumerate().skip(2) {
-                let ids: Vec<_> = self
-                    .board
-                    .ordered()
-                    .into_iter()
-                    .filter(|k| self.data[k].rank(self.board.repos[k].fetched) == i)
+                let ids: Vec<_> = ordered
+                    .iter()
+                    .filter(|k| self.data[*k].rank(self.board.repos[*k].fetched) == i)
+                    .cloned()
                     .collect();
                 if !ids.is_empty() {
-                    groups.push((format!("status{i}"), label.to_string(), ids))
+                    self.append_group(&mut out, &format!("status{i}"), label, &ids);
                 }
             }
         } else {
             for k in &self.board.root {
                 if let Some(g) = self.board.groups.get(k) {
-                    groups.push((k.clone(), g.name.clone(), g.items.clone()))
-                } else if let Some((id, _, ids)) = groups.last_mut()
-                    && id.starts_with("loose")
-                {
-                    ids.push(k.clone())
-                } else {
-                    groups.push((format!("loose{k}"), "未分组".into(), vec![k.clone()]))
-                }
-            }
-        }
-        let mut out = vec![];
-        for (id, name, all) in groups {
-            let ids: Vec<_> = all
-                .iter()
-                .filter(|k| self.matches(k, &name))
-                .cloned()
-                .collect();
-            if self.filtered() && ids.is_empty() {
-                continue;
-            }
-            let closed = if self.filtered() || self.by_status {
-                &self.collapsed
-            } else {
-                &self.board.closed
-            };
-            let open = !closed.contains(&id);
-            out.push(Line::Group(id, name, ids.clone(), open));
-            if !open {
-                continue;
-            }
-            for k in ids {
-                out.push(Line::Entry(Row(k.clone(), None)));
-                let trees = &self.data[&k].trees;
-                if trees.len() < 2 || !self.expanded(&k) {
-                    continue;
-                }
-                let mut extra = vec![];
-                let mut rows = vec![];
-                for (i, t) in trees.iter().enumerate() {
-                    let row = Line::Entry(Row(k.clone(), Some(t.path.clone())));
-                    if i > 0
-                        && t.clean()
-                        && (self.query.is_empty()
-                            || !format!("{} {}", t.path, t.branch)
-                                .to_lowercase()
-                                .contains(&self.query))
-                    {
-                        extra.push(row)
-                    } else {
-                        rows.push((
-                            if i == 0 {
-                                0
-                            } else if t.bad() {
-                                1
-                            } else {
-                                2
-                            },
-                            row,
-                        ))
-                    }
-                }
-                rows.sort_by_key(|v| v.0);
-                out.extend(rows.into_iter().map(|v| v.1));
-                if !extra.is_empty() {
-                    out.push(Line::Fold(k.clone(), extra.len()));
-                    if self.quiet.contains(&k) {
-                        out.extend(extra)
-                    }
+                    self.append_group(&mut out, k, &g.name, &g.items);
+                } else if self.matches(k, "未分组") {
+                    // Top-level repositories stay visible even with old collapsed-section preferences.
+                    self.append_repo(&mut out, k.clone());
                 }
             }
         }
         out
+    }
+    fn append_group(&self, out: &mut Vec<Line>, id: &str, name: &str, items: &[Id]) {
+        let ids: Vec<_> = items
+            .iter()
+            .filter(|k| self.matches(k, name))
+            .cloned()
+            .collect();
+        if self.filtered() && ids.is_empty() {
+            return;
+        }
+        let closed = if self.filtered() || self.by_status {
+            &self.collapsed
+        } else {
+            &self.board.closed
+        };
+        let open = !closed.contains(id);
+        out.push(Line::Group(id.into(), name.into(), ids.clone(), open));
+        if open {
+            for k in ids {
+                self.append_repo(out, k);
+            }
+        }
+    }
+    fn append_repo(&self, out: &mut Vec<Line>, k: Id) {
+        out.push(Line::Entry(Row(k.clone(), None)));
+        let trees = &self.data[&k].trees;
+        if trees.len() < 2 || !self.expanded(&k) {
+            return;
+        }
+        let mut extra = vec![];
+        let mut rows = vec![];
+        for (i, t) in trees.iter().enumerate() {
+            let row = Line::Entry(Row(k.clone(), Some(t.path.clone())));
+            if i > 0
+                && t.clean()
+                && (self.query.is_empty()
+                    || !format!("{} {}", t.path, t.branch)
+                        .to_lowercase()
+                        .contains(&self.query))
+            {
+                extra.push(row)
+            } else {
+                rows.push((
+                    if i == 0 {
+                        0
+                    } else if t.bad() {
+                        1
+                    } else {
+                        2
+                    },
+                    row,
+                ))
+            }
+        }
+        rows.sort_by_key(|v| v.0);
+        out.extend(rows.into_iter().map(|v| v.1));
+        if !extra.is_empty() {
+            out.push(Line::Fold(k.clone(), extra.len()));
+            if self.quiet.contains(&k) {
+                out.extend(extra)
+            }
+        }
     }
     fn select(&mut self, row: Row, cmd: bool, shift: bool) {
         if shift && let Some(prev) = &self.current {
@@ -954,7 +952,7 @@ impl Workbench {
                 |s, _, _| s.panel = Panel::Settings,
             ))
     }
-    fn filters(&self, c: Palette, cx: &mut Cx) -> Div {
+    fn filters(&self, has_groups: bool, c: Palette, cx: &mut Cx) -> Div {
         let mut tabs = h().p_1().gap_0p5().rounded_lg().bg(rgb(c.line));
         let flags: Vec<_> = self
             .board
@@ -979,37 +977,39 @@ impl Workbench {
             .gap_2()
             .child(tabs)
             .child(div().flex_1())
-            .child(btn(
-                cx,
-                c,
-                "全部展开或收起",
-                "",
-                "chevrons-up-down",
-                |s, _, _| {
-                    let keys: Vec<_> = s
-                        .lines()
-                        .into_iter()
-                        .filter_map(|l| {
-                            if let Line::Group(k, _, _, _) = l {
-                                Some(k)
-                            } else {
-                                None
-                            }
-                        })
-                        .collect();
-                    let closed = if s.filtered() || s.by_status {
-                        &mut s.collapsed
-                    } else {
-                        &mut s.board.closed
-                    };
-                    if keys.iter().any(|k| closed.contains(k)) {
-                        closed.clear()
-                    } else {
-                        closed.extend(keys)
-                    }
-                    s.save()
-                },
-            ))
+            .when(has_groups, |d| {
+                d.child(btn(
+                    cx,
+                    c,
+                    "全部展开或收起",
+                    "",
+                    "chevrons-up-down",
+                    |s, _, _| {
+                        let keys: Vec<_> = s
+                            .lines()
+                            .into_iter()
+                            .filter_map(|l| {
+                                if let Line::Group(k, _, _, _) = l {
+                                    Some(k)
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect();
+                        let closed = if s.filtered() || s.by_status {
+                            &mut s.collapsed
+                        } else {
+                            &mut s.board.closed
+                        };
+                        if keys.iter().any(|k| closed.contains(k)) {
+                            closed.clear()
+                        } else {
+                            closed.extend(keys)
+                        }
+                        s.save()
+                    },
+                ))
+            })
             .child(btn(
                 cx,
                 c,
@@ -1668,9 +1668,14 @@ impl Render for Workbench {
                     }),
             )
         }
+        let has_groups = lines.iter().any(|l| matches!(l, Line::Group(..)));
+        let mut after_group = false;
         for line in lines {
             table = table.child(match line {
-                Line::Group(k, name, keys, open) => self.group_line(k, name, keys, open, c, cx),
+                Line::Group(k, name, keys, open) => {
+                    after_group = !self.by_status;
+                    self.group_line(k, name, keys, open, c, cx)
+                }
                 Line::Entry(r) if r.1.is_some() => {
                     let id = SharedString::from(format!("reveal-{r:?}"));
                     div()
@@ -1679,6 +1684,14 @@ impl Render for Workbench {
                         .with_animation(id, Animation::new(Duration::from_millis(155)), |d, t| {
                             d.opacity(t)
                         })
+                        .into_any_element()
+                }
+                Line::Entry(r) if after_group && self.board.root.contains(&r.0) => {
+                    after_group = false;
+                    div()
+                        .pt_2()
+                        .flex_shrink_0()
+                        .child(self.entry(r, c, cx))
                         .into_any_element()
                 }
                 Line::Entry(r) => self.entry(r, c, cx),
@@ -1806,7 +1819,7 @@ impl Render for Workbench {
                 }
             }))
             .child(self.toolbar(c, cx))
-            .child(self.filters(c, cx))
+            .child(self.filters(has_groups, c, cx))
             .child(table)
             .child(footer)
             .children(self.panel(c, cx))

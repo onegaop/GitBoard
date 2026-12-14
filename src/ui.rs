@@ -8,6 +8,7 @@ struct Palette {
     card: u32,
     line: u32,
     ink: u32,
+    project: u32,
     muted: u32,
     hover: u32,
     selected: u32,
@@ -25,6 +26,7 @@ impl Palette {
                 card: 0x2d2c28,
                 line: 0x403f39,
                 ink: 0xf0eee8,
+                project: 0x9cc8ff,
                 muted: 0xafafa6,
                 hover: 0x32312c,
                 selected: 0x303f39,
@@ -40,6 +42,7 @@ impl Palette {
                 card: 0xfffefa,
                 line: 0xe8e6de,
                 ink: 0x232522,
+                project: 0x25579b,
                 muted: 0x71726b,
                 hover: 0xf3f2ec,
                 selected: 0xe7f0ea,
@@ -671,12 +674,24 @@ impl Workbench {
             6
         };
         let branch = t.map(|t| t.branch.as_str()).unwrap_or_default();
+        let font_size = px(if compact || child { 14. } else { 15. });
+        let project_name = |label: String| {
+            bold()
+                .truncate()
+                .text_size(font_size)
+                .line_height(px(21.))
+                .text_color(rgb(c.project))
+                .child(label)
+        };
         let mut headline = h().gap_2().min_w_0().line_height(px(21.));
         if branch.is_empty() {
-            headline = headline.child(bold().truncate().child(name.clone()));
+            headline = headline.child(if child {
+                bold().truncate().child(name.clone())
+            } else {
+                project_name(name.clone())
+            });
         } else {
             let copy = branch.to_owned();
-            let font_size = px(if compact || child { 14. } else { 15. });
             // Reserve space for the tree control, status, and fixed actions before laying out the text.
             let reserve = if child || s.trees.len() > 1 {
                 px(358.)
@@ -744,22 +759,16 @@ impl Workbench {
             .gap_2()
             .text_size(px(12.))
             .line_height(px(18.));
-        let repo_label = if !child && !repo.alias.is_empty() {
-            format!("{name} ({})", repo.name)
+        let label = if branch.is_empty() {
+            muted(path.clone(), c).truncate()
+        } else if child {
+            div().truncate().font_weight(FontWeight::MEDIUM).child(name)
+        } else if repo.alias.is_empty() {
+            project_name(name)
         } else {
-            name
+            project_name(format!("{name} ({})", repo.name))
         };
-        context = context.child(
-            div()
-                .truncate()
-                .max_w(relative(0.56))
-                .font_weight(FontWeight::MEDIUM)
-                .child(if branch.is_empty() {
-                    path.clone()
-                } else {
-                    repo_label
-                }),
-        );
+        context = context.child(label.max_w(relative(0.56)));
         if !child && !compact {
             let kind = if repo.kind.is_empty() {
                 s.kind

@@ -11,7 +11,8 @@ struct Palette {
     muted: u32,
     hover: u32,
     selected: u32,
-    blue: u32,
+    accent: u32,
+    remote: u32,
     red: u32,
     green: u32,
     amber: u32,
@@ -20,31 +21,33 @@ impl Palette {
     fn new(dark: bool) -> Self {
         if dark {
             Self {
-                bg: 0x14171d,
-                card: 0x1d212a,
-                line: 0x303643,
-                ink: 0xe9edf6,
-                muted: 0x9da9be,
-                hover: 0x282e39,
-                selected: 0x29384f,
-                blue: 0x80b4ff,
+                bg: 0x242320,
+                card: 0x2d2c28,
+                line: 0x403f39,
+                ink: 0xf0eee8,
+                muted: 0xafafa6,
+                hover: 0x32312c,
+                selected: 0x303f39,
+                accent: 0x9fc5b6,
+                remote: 0xa4bfda,
                 red: 0xff8580,
-                green: 0x61d6b2,
-                amber: 0xffad6d,
+                green: 0x9fc5b6,
+                amber: 0xedb48d,
             }
         } else {
             Self {
-                bg: 0xf0f3f8,
-                card: 0xffffff,
-                line: 0xdfe5ee,
-                ink: 0x17243b,
-                muted: 0x60728b,
-                hover: 0xf3f6fb,
-                selected: 0xe5efff,
-                blue: 0x2864d9,
+                bg: 0xfcfbf8,
+                card: 0xfffefa,
+                line: 0xe8e6de,
+                ink: 0x232522,
+                muted: 0x71726b,
+                hover: 0xf3f2ec,
+                selected: 0xe7f0ea,
+                accent: 0x236456,
+                remote: 0x376382,
                 red: 0xc53645,
-                green: 0x07866c,
-                amber: 0xbc560d,
+                green: 0x437462,
+                amber: 0x9a511e,
             }
         }
     }
@@ -52,7 +55,8 @@ impl Palette {
         match i {
             1 | 3 => self.amber,
             2 => self.red,
-            4 | 0 => self.blue,
+            4 => self.remote,
+            0 => self.accent,
             5 => self.green,
             _ => self.muted,
         }
@@ -70,7 +74,7 @@ fn bold() -> Div {
 fn ico(name: &'static str, color: u32) -> Svg {
     svg()
         .path(format!("icons/{name}.svg"))
-        .size(px(15.))
+        .size(px(16.))
         .text_color(rgb(color))
         .flex_shrink_0()
 }
@@ -80,6 +84,60 @@ fn muted(t: impl Into<SharedString>, c: Palette) -> Div {
         .text_size(px(12.))
         .child(t.into())
 }
+// One text run preserves branch punctuation, truncation and the exact copy value.
+fn branch_text(branch: &str, query: &str, c: Palette) -> StyledText {
+    let mut styles = Vec::new();
+    let start = branch.rfind('/').map_or(0, |slash| slash + 1);
+    if start > 0 {
+        styles.push((
+            0..start,
+            HighlightStyle {
+                color: Some(rgb(c.muted).into()),
+                ..Default::default()
+            },
+        ));
+    }
+    let leaf = &branch[start..];
+    if let Some((project, tail)) = leaf.split_once('-') {
+        let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+        if !project.is_empty()
+            && project
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+            && digits > 0
+        {
+            styles.push((
+                start..start + project.len() + 1 + digits,
+                HighlightStyle {
+                    color: Some(rgb(c.accent).into()),
+                    font_weight: Some(FontWeight::BOLD),
+                    ..Default::default()
+                },
+            ));
+        }
+    }
+    if !query.is_empty() {
+        // ASCII case folding keeps byte offsets valid for arbitrary UTF-8 branch names.
+        let text = branch.to_ascii_lowercase();
+        if text.contains(query) {
+            styles = text
+                .match_indices(query)
+                .map(|(i, hit)| {
+                    (
+                        i..i + hit.len(),
+                        HighlightStyle {
+                            color: Some(rgb(c.ink).into()),
+                            background_color: Some(rgba(c.amber << 8 | 52).into()),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .collect();
+        }
+    }
+    StyledText::new(branch.to_owned()).with_highlights(styles)
+}
+
 fn tag(t: String, color: u32) -> Div {
     bold()
         .px_2()
@@ -102,6 +160,7 @@ fn btn(
     let id = id.into();
     let hint = id.clone();
     h().id(id)
+        .group("action")
         .flex_shrink_0()
         .cursor_pointer()
         .rounded_md()
@@ -109,11 +168,21 @@ fn btn(
         .px_1p5()
         .h(px(28.))
         .text_color(rgb(c.muted))
-        .when(!icon.is_empty(), |d| d.child(ico(icon, c.muted)))
+        .when(!icon.is_empty(), |d| {
+            d.child(ico(icon, c.muted).group_hover("action", move |d| d.text_color(rgb(c.accent))))
+        })
         .when(!text.is_empty(), |d| {
             d.child(text.clone()).text_color(rgb(c.ink))
         })
-        .hover(move |d| d.bg(rgba(c.blue << 8 | 26)).text_color(rgb(c.blue)))
+        .when_else(
+            text.is_empty(),
+            |d| {
+                d.justify_center()
+                    .w(px(28.))
+                    .hover(move |d| d.text_color(rgb(c.accent)))
+            },
+            |d| d.hover(move |d| d.bg(rgba(c.accent << 8 | 20)).text_color(rgb(c.accent))),
+        )
         .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
         .on_click(cx.listener(move |s: &mut Workbench, _, w, cx| {
             cx.stop_propagation();
@@ -142,7 +211,7 @@ impl Render for Drag {
         div()
             .p_2()
             .rounded_md()
-            .bg(rgb(0x285fd4))
+            .bg(rgb(0x236456))
             .text_color(white())
             .child(self.1.clone())
     }
@@ -452,6 +521,9 @@ impl Workbench {
             label.into()
         };
         muted("⠿", c)
+            .w_3()
+            .opacity(0.56)
+            .hover(|d| d.opacity(1.))
             .id("grip")
             .cursor_move()
             .on_drag(Drag(keys, text), |item, _, _, cx| cx.new(|_| item.clone()))
@@ -471,9 +543,9 @@ impl Workbench {
             .map(|t| t.1)
             .unwrap_or(1);
         d.drag_over::<Drag>(move |d, _, _, _| match zone {
-            -1 => d.border_t_2().border_color(rgb(c.blue)),
+            -1 => d.border_t_2().border_color(rgb(c.accent)),
             0 => d.bg(rgb(c.selected)),
-            _ => d.border_b_2().border_color(rgb(c.blue)),
+            _ => d.border_b_2().border_color(rgb(c.accent)),
         })
         .on_drag_move(
             cx.listener(move |s: &mut Self, e: &DragMoveEvent<Drag>, _, cx| {
@@ -518,10 +590,11 @@ impl Workbench {
     }
 }
 impl Workbench {
-    fn entry(&self, row: Row, c: Palette, cx: &mut Cx) -> AnyElement {
+    fn entry(&self, row: Row, c: Palette, w: &Window, cx: &mut Cx) -> AnyElement {
         let k = row.0.clone();
         let repo = &self.board.repos[&k];
         let s = &self.data[&k];
+        let compact = w.viewport_size().width < px(1050.);
         let child = row.1.is_some();
         let main = child && row.1.as_ref() == s.trees.first().map(|t| &t.path);
         let selected = self.current.as_ref() == Some(&row) || !child && self.selected.contains(&k);
@@ -534,25 +607,30 @@ impl Workbench {
         } else {
             repo.label().into()
         };
+        let focused = self.current.as_ref() == Some(&row)
+            && matches!(self.panel, Panel::Closed | Panel::Details(_));
         let mut line = h()
             .id(SharedString::from(format!("row:{row:?}")))
+            .group("entry")
             .w_full()
-            .gap_2()
-            .h(px(if child { 50. } else { 60. }))
-            .px_3()
+            .gap_1()
+            .h(px(if child { 56. } else { 62. }))
+            .px_2()
             .flex_shrink_0()
-            .bg(rgb(if selected {
-                c.selected
-            } else if child {
-                c.hover
-            } else {
-                c.card
-            }))
+            .bg(rgb(if selected { c.selected } else { c.bg }))
             .border_b_1()
             .border_color(rgb(c.line))
+            .child(
+                div()
+                    .w(px(3.))
+                    .h(px(32.))
+                    .rounded_full()
+                    .flex_shrink_0()
+                    .when(focused, |d| d.bg(rgb(c.accent))),
+            )
             .hover(move |d| d.bg(rgb(if selected { c.selected } else { c.hover })));
         if child {
-            line = line.pl(px(46.)).child(muted("└", c))
+            line = line.pl(px(52.)).child(muted("↳", c).w(px(18.)))
         } else {
             let key = k.clone();
             line = line
@@ -572,7 +650,7 @@ impl Workbench {
                     )
                     .into_any_element()
                 } else {
-                    div().w(px(27.)).into_any_element()
+                    div().w(px(28.)).flex_shrink_0().into_any_element()
                 });
         }
         let rank = if !child {
@@ -592,118 +670,179 @@ impl Workbench {
         } else {
             6
         };
-        let color = c.tone(rank);
-        let mut head = h()
-            .gap_2()
-            .min_w_0()
-            .child(
-                div()
-                    .rounded_full()
-                    .size(px(7.))
-                    .bg(rgb(color))
-                    .flex_shrink_0(),
-            )
-            .child(bold().truncate().child(name));
+        let branch = t.map(|t| t.branch.as_str()).unwrap_or_default();
+        let mut headline = h().gap_2().min_w_0().line_height(px(21.));
+        if branch.is_empty() {
+            headline = headline.child(bold().truncate().child(name.clone()));
+        } else {
+            let copy = branch.to_owned();
+            let font_size = px(if compact || child { 14. } else { 15. });
+            // Reserve space for the tree control, status, and fixed actions before laying out the text.
+            let reserve = if child || s.trees.len() > 1 {
+                px(358.)
+            } else {
+                px(300.)
+            };
+            let limit = w.viewport_size().width * if compact { 0.76 } else { 0.70 } - reserve;
+            let mut style = w.text_style();
+            style.font_weight = FontWeight::MEDIUM;
+            let mut wrapper = cx.text_system().line_wrapper(style.font(), font_size);
+            let shown = wrapper.truncate_line(
+                branch.to_owned().into(),
+                limit,
+                "…",
+                &mut vec![style.to_run(branch.len())],
+            );
+            let label = format!("复制分支  {branch}");
+            headline = headline.child(
+                h().id("branch")
+                    .cursor_pointer()
+                    .min_w_0()
+                    .gap_1p5()
+                    .text_size(font_size)
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(branch_text(&shown, &self.query, c)),
+                    )
+                    .child(
+                        ico("copy", c.muted)
+                            .size(px(13.))
+                            .opacity(0.54)
+                            .group_hover("entry", |d| d.opacity(1.)),
+                    )
+                    .tooltip(move |w, cx| Tooltip::new(label.clone()).build(w, cx))
+                    .on_click(cx.listener(move |s: &mut Self, _, _, cx| {
+                        cx.stop_propagation();
+                        s.copy(copy.clone(), cx);
+                        cx.notify()
+                    })),
+            );
+        }
         if !child && s.trees.len() > 1 {
             let key = k.clone();
-            head = head.child(
+            headline = headline.child(
                 btn(
                     cx,
                     c,
-                    "工作树数量",
-                    format!("{} 树", s.trees.len()),
+                    "展开或收起全部工作树",
+                    format!("{} 棵树", s.trees.len()),
                     "",
                     move |s, _, _| s.expand(&key),
                 )
                 .text_size(px(11.))
-                .h(px(20.))
-                .bg(rgb(c.bg)),
-            )
+                .h(px(21.))
+                .text_color(rgb(c.accent))
+                .bg(rgba(c.accent << 8 | 18)),
+            );
         }
-        if !child {
+        let mut context = h()
+            .min_w_0()
+            .overflow_hidden()
+            .gap_2()
+            .text_size(px(12.))
+            .line_height(px(18.));
+        let repo_label = if !child && !repo.alias.is_empty() {
+            format!("{name} ({})", repo.name)
+        } else {
+            name
+        };
+        context = context.child(
+            div()
+                .truncate()
+                .max_w(relative(0.56))
+                .font_weight(FontWeight::MEDIUM)
+                .child(if branch.is_empty() {
+                    path.clone()
+                } else {
+                    repo_label
+                }),
+        );
+        if !child && !compact {
             let kind = if repo.kind.is_empty() {
                 s.kind
             } else {
                 &repo.kind
             };
-            if let Some((_, name)) = snapshot::KINDS
+            if let Some((_, label)) = snapshot::KINDS
                 .iter()
                 .find(|(id, _)| *id == kind && !id.is_empty() && *id != "generic")
             {
-                head = head.child(muted(*name, c))
+                context = context.child(muted(*label, c).flex_shrink_0());
             }
         }
-        if !child && !repo.alias.is_empty() {
-            head = head.child(muted(repo.name.clone(), c).truncate())
+        if let Some(t) = t
+            && !t.subject.is_empty()
+        {
+            context = context
+                .child(muted("·", c))
+                .child(muted(t.subject.clone(), c).min_w_0().truncate().flex_1());
         }
-        let branch = t.map(|t| t.branch.clone()).unwrap_or_default();
-        let mut desc = h().gap_3().min_w_0();
-        if !branch.is_empty() {
-            let b = branch.clone();
-            desc = desc.child(
-                h().id("branch")
-                    .cursor_pointer()
-                    .max_w(relative(0.5))
-                    .gap_1()
-                    .text_size(px(12.))
-                    .font_family("Menlo")
-                    .text_color(rgb(c.blue))
-                    .child(div().truncate().child(branch.clone()))
-                    .child(ico("copy", c.muted).size(px(12.)))
-                    .tooltip(move |w, cx| Tooltip::new(format!("复制 {branch}")).build(w, cx))
-                    .on_click(cx.listener(move |s: &mut Self, _, _, cx| {
-                        cx.stop_propagation();
-                        s.copy(b.clone(), cx);
-                        cx.notify()
-                    })),
-            );
-        }
-        if let Some(t) = t {
-            desc = desc.child(muted(t.subject.clone(), c).truncate().flex_1())
-        }
-        let status = if !s.error.is_empty() {
-            if s.checked > 0 {
+        let mut signals = Vec::new();
+        if !s.error.is_empty() {
+            signals.push(if s.checked > 0 {
                 format!("已过期 · {}", s.error)
             } else {
                 s.error.clone()
-            }
+            });
         } else if let Some(t) = t {
-            t.status(repo.fetched)
-        } else {
-            "检查中…".into()
-        };
-        let mut badges = h().gap_1().overflow_hidden();
-        if !child {
-            let others = &s.trees.get(1..).unwrap_or_default();
-            for (label, n, index) in [
-                ("他树异常", others.iter().filter(|t| t.bad()).count(), 2),
-                (
-                    "他树改动",
-                    others.iter().filter(|t| t.changes() > 0).count(),
-                    3,
-                ),
-                (
-                    "他树差异",
-                    others.iter().filter(|t| t.ahead + t.behind > 0).count(),
-                    4,
-                ),
-            ] {
-                if n > 0 {
-                    badges = badges.child(tag(format!("{label} {n}"), c.tone(index)))
+            if !child {
+                let others = s.trees.iter().skip(1);
+                for (title, count) in [
+                    ("异常", others.clone().filter(|t| t.bad()).count()),
+                    ("改动", others.clone().filter(|t| t.changes() > 0).count()),
+                    (
+                        "远端差异",
+                        others.filter(|t| t.ahead + t.behind > 0).count(),
+                    ),
+                ] {
+                    if count > 0 {
+                        signals.push(format!("{count} 棵附属树有{title}"))
+                    }
                 }
             }
+            let status = t.status(repo.fetched);
+            if status != "干净" || rank == 5 {
+                signals.push(status)
+            }
+            if signals.is_empty() {
+                signals.push("待核实".into())
+            }
+        } else {
+            signals.push("检查中…".into())
         }
-        let mut right = v()
+        let status = signals.join(" · ");
+        let color = if rank >= 5 { c.muted } else { c.tone(rank) };
+        let summary = div()
+            .id("summary")
+            .text_size(px(12.))
+            .text_color(rgb(color))
+            .truncate()
+            .when(rank < 5, |d| d.font_weight(FontWeight::SEMIBOLD))
+            .child(status.clone())
+            .tooltip(move |w, cx| Tooltip::new(status.clone()).build(w, cx));
+        let right = v()
             .items_end()
-            .overflow_hidden()
-            .gap_0p5()
-            .max_w(relative(0.41))
-            .child(badges.child(tag(status, color).truncate()));
-        if let Some(t) = t {
-            right = right.child(muted(stamp(t.date), c))
-        }
+            .flex_shrink_0()
+            .max_w(relative(if compact { 0.24 } else { 0.30 }))
+            .gap_1()
+            .ml_3()
+            .mr_3()
+            .child(summary)
+            .when_some(t.filter(|t| t.date > 0), |d, t| {
+                d.child(muted(stamp(t.date), c))
+            });
         line = line
-            .child(v().flex_1().min_w_0().gap_0p5().child(head).child(desc))
+            .child(
+                v().flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .gap_0p5()
+                    .child(headline)
+                    .child(context),
+            )
             .child(right);
         let p1 = path.clone();
         let p2 = path.clone();
@@ -712,7 +851,9 @@ impl Workbench {
         let row2 = row.clone();
         line = line
             .child(
-                h().gap_0p5()
+                h().flex_shrink_0()
+                    .opacity(if selected { 1. } else { 0.70 })
+                    .group_hover("entry", |d| d.opacity(1.))
                     .child(btn(
                         cx,
                         c,
@@ -756,19 +897,28 @@ impl Workbench {
             let key = k.clone();
             let id = k.clone();
             line = line
-                .child(btn(
-                    cx,
-                    c,
-                    "复制仓库工作树概况给 AI",
-                    "",
-                    "bot",
-                    move |s, _, cx| {
-                        s.copy(
-                            snapshot::overview(&s.board, &s.data, std::slice::from_ref(&key), ""),
-                            cx,
-                        )
-                    },
-                ))
+                .child(
+                    btn(
+                        cx,
+                        c,
+                        "复制仓库工作树概况给 AI",
+                        "",
+                        "bot",
+                        move |s, _, cx| {
+                            s.copy(
+                                snapshot::overview(
+                                    &s.board,
+                                    &s.data,
+                                    std::slice::from_ref(&key),
+                                    "",
+                                ),
+                                cx,
+                            )
+                        },
+                    )
+                    .opacity(if selected { 1. } else { 0.70 })
+                    .group_hover("entry", |d| d.opacity(1.)),
+                )
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |s: &mut Self, _, _, cx| {
@@ -820,7 +970,7 @@ impl Workbench {
             .id(SharedString::from(id.clone()))
             .gap_2()
             .px_2()
-            .h(px(44.))
+            .h(px(46.))
             .flex_shrink_0()
             .cursor_pointer()
             .child(ico(
@@ -831,8 +981,8 @@ impl Workbench {
                 },
                 c.muted,
             ))
-            .child(ico(if open { "folder-open" } else { "folder" }, c.blue))
-            .child(bold().child(name.clone()))
+            .child(ico(if open { "folder-open" } else { "folder" }, c.muted))
+            .child(bold().truncate().child(name.clone()))
             .child(muted(ids.len().to_string(), c))
             .on_click(cx.listener(move |s: &mut Self, _, _, cx| {
                 if s.filtered() || s.by_status {
@@ -848,7 +998,7 @@ impl Workbench {
             .filter(|k| self.data[*k].flags(self.board.repos[*k].fetched)[1])
             .count();
         if n > 0 {
-            bar = bar.child(tag(format!("{n} 需处理"), c.amber))
+            bar = bar.child(muted(format!("·   {n} 需处理"), c).text_color(rgb(c.amber)))
         }
         bar = bar
             .child(div().flex_1())
@@ -914,8 +1064,17 @@ impl Workbench {
             .child(div().flex_1())
             .child(
                 div()
-                    .w(px(245.))
-                    .child(Input::new(&self.search).cleanable(true)),
+                    .w(px(270.))
+                    .bg(rgb(c.bg))
+                    .border_1()
+                    .border_color(rgb(c.line))
+                    .rounded_md()
+                    .child(
+                        Input::new(&self.search)
+                            .appearance(false)
+                            .prefix(ico("search", c.muted))
+                            .cleanable(true),
+                    ),
             )
             .child(command(
                 cx,
@@ -953,7 +1112,7 @@ impl Workbench {
             ))
     }
     fn filters(&self, has_groups: bool, c: Palette, cx: &mut Cx) -> Div {
-        let mut tabs = h().p_1().gap_0p5().rounded_lg().bg(rgb(c.line));
+        let mut tabs = h().gap_1();
         let flags: Vec<_> = self
             .board
             .repos
@@ -966,8 +1125,24 @@ impl Workbench {
                 btn(cx, c, *t, *t, "", move |s, _, _| {
                     s.change_filter(if i == s.filter { 0 } else { i }, s.query.clone())
                 })
-                .child(bold().text_color(rgb(c.tone(i))).child(count.to_string()))
-                .when(i == self.filter, |d| d.bg(rgb(c.card)).shadow_sm()),
+                .px_2()
+                .h(px(30.))
+                .text_color(rgb(c.muted))
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(if count > 0 && (i == 1 || i == 2) {
+                            c.tone(i)
+                        } else {
+                            c.muted
+                        }))
+                        .child(count.to_string()),
+                )
+                .when(i == self.filter, |d| {
+                    d.bg(rgba(c.accent << 8 | 24))
+                        .text_color(rgb(c.accent))
+                        .font_weight(FontWeight::SEMIBOLD)
+                }),
             )
         }
         h().flex_shrink_0()
@@ -1039,7 +1214,7 @@ impl Workbench {
         let ai = k.clone();
         let mut body = v()
             .gap_3()
-            .child(bold().text_lg().child(repo.label().to_string()))
+            .child(bold().text_size(px(21.)).child(repo.label().to_string()))
             .child(muted(
                 format!(
                     "检查 {}    上次获取 {}",
@@ -1099,16 +1274,8 @@ impl Workbench {
                 .child(btn(
                     cx,
                     c,
-                    "复制路径",
-                    "路径",
-                    "copy",
-                    move |s, _, cx| s.copy(path.clone(), cx),
-                ))
-                .child(btn(
-                    cx,
-                    c,
                     "复制分支",
-                    "分支",
+                    "复制分支",
                     "copy",
                     move |s, _, cx| s.copy(branch.clone(), cx),
                 ));
@@ -1131,15 +1298,37 @@ impl Workbench {
             }
             body = body.child(
                 v().id(("tree", i))
-                    .p_3()
-                    .gap_1()
-                    .rounded_lg()
-                    .bg(rgb(c.bg))
+                    .py_3()
+                    .gap_1p5()
+                    .border_t_1()
+                    .border_color(rgb(c.line))
                     .flex_shrink_0()
                     .child(bar)
-                    .child(div().text_color(rgb(c.blue)).child(t.branch.clone()))
-                    .child(muted(t.path.clone(), c))
-                    .child(t.status(repo.fetched))
+                    .child(
+                        div()
+                            .text_size(px(18.))
+                            .line_height(px(25.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(branch_text(&t.branch, &self.query, c)),
+                    )
+                    .child(
+                        h().gap_1()
+                            .child(muted(t.path.clone(), c).flex_1().min_w_0())
+                            .child(btn(cx, c, "复制路径", "", "copy", move |s, _, cx| {
+                                s.copy(path.clone(), cx)
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_color(rgb(if t.bad() {
+                                c.red
+                            } else if t.changes() > 0 {
+                                c.amber
+                            } else {
+                                c.muted
+                            }))
+                            .child(t.status(repo.fetched)),
+                    )
                     .child(muted(
                         format!(
                             "上游  {}   ·   {}",
@@ -1509,7 +1698,7 @@ impl Workbench {
                 for (k, name, phase) in &r.rows {
                     let (status, tone) = match phase {
                         Phase::Waiting => ("等待".into(), c.muted),
-                        Phase::Running => ("获取中".into(), c.blue),
+                        Phase::Running => ("获取中".into(), c.accent),
                         Phase::Ok => {
                             ok += 1;
                             ("成功".into(), c.green)
@@ -1623,7 +1812,7 @@ impl Workbench {
                         .absolute()
                         .inset_0()
                         .occlude()
-                        .bg(rgba(if detail { 0x101e361c } else { 0x101e364d }))
+                        .bg(rgba(if detail { 0x1b191517 } else { 0x1b19154d }))
                         .on_click(cx.listener(|s: &mut Self, _, w, cx| {
                             s.panel = Panel::Closed;
                             s.focus.focus(w);
@@ -1636,8 +1825,9 @@ impl Workbench {
     }
 }
 impl Render for Workbench {
-    fn render(&mut self, _w: &mut Window, cx: &mut Cx) -> impl IntoElement {
+    fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
         let c = Palette::new(self.dark);
+
         let lines = self.lines();
         let mut table = v()
             .id("rows")
@@ -1652,7 +1842,7 @@ impl Render for Workbench {
                 v().items_center()
                     .pt(px(110.))
                     .gap_4()
-                    .child(ico("layout-dashboard", c.blue).size(px(36.)))
+                    .child(ico("layout-dashboard", c.accent).size(px(36.)))
                     .child(bold().text_lg().child(if self.filtered() {
                         "没有符合条件的仓库"
                     } else {
@@ -1676,25 +1866,16 @@ impl Render for Workbench {
                     after_group = !self.by_status;
                     self.group_line(k, name, keys, open, c, cx)
                 }
-                Line::Entry(r) if r.1.is_some() => {
-                    let id = SharedString::from(format!("reveal-{r:?}"));
-                    div()
-                        .flex_shrink_0()
-                        .child(self.entry(r, c, cx))
-                        .with_animation(id, Animation::new(Duration::from_millis(155)), |d, t| {
-                            d.opacity(t)
-                        })
-                        .into_any_element()
-                }
+                Line::Entry(r) if r.1.is_some() => self.entry(r, c, w, cx),
                 Line::Entry(r) if after_group && self.board.root.contains(&r.0) => {
                     after_group = false;
                     div()
                         .pt_2()
                         .flex_shrink_0()
-                        .child(self.entry(r, c, cx))
+                        .child(self.entry(r, c, w, cx))
                         .into_any_element()
                 }
-                Line::Entry(r) => self.entry(r, c, cx),
+                Line::Entry(r) => self.entry(r, c, w, cx),
                 Line::Fold(k, n) => btn(
                     cx,
                     c,
@@ -1719,7 +1900,10 @@ impl Render for Workbench {
                         .h(px(40.))
                         .justify_center()
                         .flex_shrink_0()
-                        .child(muted("拖到此处移至顶层", c)),
+                        .child(
+                            muted("拖到此处移至顶层", c)
+                                .when(!cx.has_active_drag(), |d| d.opacity(0.)),
+                        ),
                     "",
                     c,
                     cx,
